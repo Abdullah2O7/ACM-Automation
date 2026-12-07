@@ -16,3 +16,5 @@ tests/pages/*/review.json
 Thumbs.db
 desktop.ini
 .DS_Store
+# Playwright output of runs outside the dashboard
+test-results/

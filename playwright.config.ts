@@ -94,9 +94,11 @@ export default defineConfig({
     navigationTimeout,
     // Test environments often use certificates the machine does not trust.
     ignoreHTTPSErrors: true,
-    // Always take screenshots, and retain trace and video on failure.
+    // Always take screenshots, and retain video on failure. The trace of a failed test is kept only in CI or with TRACE=true:
+    // on this Windows PC the security software ends the whole run (its console window closes) a few seconds after
+    // Playwright writes a trace.zip, so local runs stopped at the first failed case (found 2026-11-18 on ACM-02).
     screenshot: 'on',
-    trace: 'retain-on-failure',
+    trace: isCI || envFlag('TRACE') ? 'retain-on-failure' : 'off',
     video: 'retain-on-failure',
   },
   // One project per page folder. A page with `after` (page.json) depends on that page: it runs after it, and is skipped

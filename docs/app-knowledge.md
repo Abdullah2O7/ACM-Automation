@@ -64,6 +64,19 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
 - Password policy (`GET /api/acm/auth/password-policy`): 6+ characters, upper and lower case Latin, a digit, a symbol.
 - "إيقاف وإزالة من القوائم" = `DELETE /api/acm/users/{id}`: closes the account and hides it; history is kept.
 - Role templates: `GET/POST /api/acm/users/role-templates`, `DELETE .../{id}`; list shows code, name, permissions count, مفعّل/معطّل.
+- **Permission catalogue (December 2026 build, checked 2026-12-06):** `GET /api/acm/users/access-catalogue` offers **35**
+  permissions in 10 groups: mailbox (view, create, delete), register (view, create, delete), archive (view, move, create,
+  delete, cabinets:managepermissions), templates (view, create, update, delete), tasks (view, viewall, create, update,
+  delete), addressbook (view, create, update, delete), lookups (view, manage), reports (view, incoming, outgoing,
+  operatingratio, managerkpi), settings (view, manage), users (view, manage). **No `correspondence:*` permission** (and no
+  register list, cabinets:view/create/..., archive:search, tasks:act, reports:coversheet/documenttracking/useractivity,
+  users:managescopes/manageall/grantroot, search, audit or notification permission), although the portal's code still names
+  them. A role template POSTed with a code outside the catalogue is **saved without it** (no error); the server adds
+  `mailbox:actions-explicit` / `register:actions-explicit` by itself. `/auth/me` gives a user's effective permissions
+  (`register:view` brings the 7 register lists and `correspondence:view`). v11's TC108 (correspondence permissions) is not
+  applicable for that reason (user decision 2026-12-06); the other permission cases name codes outside the catalogue too.
+- New-user dialog (December 2026 build): the picker is 'شخص أو جهة داخلية في الجهات' (a person or an internal entity) and
+  there is a new 'نسخ صلاحيات من'. The 'جهة جديدة' form requires 'البريد الإلكتروني' for an entity.
 - (ACM-05, 2026-11-16) List cells carry `data-column="userName|fullName|email|state"`; status texts are **'مُفعّل' / 'غير مُفعّل'**
   (with a damma). Search box → `GET /users?Keyword=...`. Status filter 'حالة الحساب': المفعّل وغير المفعّل / المفعّل فقط /
   غير المفعّل فقط (`IsActive=false`) / الحسابات المُزالة. **Seen: 'المفعّل وغير المفعّل' (no IsActive sent) did NOT list a
@@ -96,6 +109,61 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
 ### Correspondence
 - Draft: `POST /api/acm/correspondence {..., saveAsDraft:true, draftModule:2}` → id; "حذف" is a soft delete (to المحذوفة);
   `DELETE /api/acm/correspondence/{id}/purge` removes it for good.
+
+### Direct archiving and folder access (December 2026 build, read-only audit 2026-12-06, for v11 TC125-TC159)
+- 'الأرشيف' > link **"إضافة"** (`/secretary/archive/new`, or `?cabinet=<id>` from a selected folder) opens **"إضافة ملف إلى
+  الأرشيف"**: 'إلغاء', 'حفظ'; combobox 'نوع المستند' ("اختر نوع الوثيقة…"); textbox 'تاريخ الوثيقة' (dd/mm/yyyy, **today by
+  default**) with a calendar button; 'الموضوع' (حقل مطلوب); combobox 'المجلد' (حقل مطلوب, "اختر مجلدًا…"); 'المحتوى' rich
+  editor (toolbars "تنسيق النص" and "الخط واللون": font, size, text colour, highlight); 'ملاحظات'; 'المرفقات' ("اسحب
+  الملفات إلى هنا، أو" 'تصفّح ملفاتك', "ملفات PDF والصور وملفات أوفيس بدون حد للحجم", 'رفع'). Empty 'حفظ': alerts
+  **"أدخل موضوع الوثيقة."** and **"اختر المجلد الذي يُحفَظ فيه الملف."**. API: `POST /api/acm/archive`,
+  `GET /archive/{id}/index-values`, `PUT /archive/{id}/index-values`, `DELETE /archive/{id}`, `POST /archive/search`;
+  moving a document: `PUT /correspondence/{id}/cabinet`.
+- 'إدارة المجلد' of a selected folder: 'المجلد الأب', 'المستندات', 'المجلدات الفرعية', combobox 'نموذج الفهرسة', then
+  **'صلاحيات الوصول'**: help text "مشاهدة: فتح المجلد ومستنداته. تعديل: أرشفة المستندات فيه وتعديل فهرستها. نقل: نقل
+  المستندات منه إلى مجلد آخر، ويتطلب «تعديل» أيضًا. المجلدات الفرعية: تطبيق الصلاحيات على المجلدات التابعة."; with no
+  grant: "لم تُمنح صلاحيات هنا. تسري صلاحيات المجلد الأب فقط إذا شملت المجلدات الفرعية."; combobox 'المجموعة أو المستخدم',
+  'منح صلاحية' and 'حفظ' (both disabled until something changes). API: `GET/PUT /api/acm/cabinets/{id}/permissions`;
+  a grant is `{cabinetId, appUserId, userName, fullName, canRead, canWrite, canView, canCopy, includeSubFolders}` (5 flags
+  for the screen's 4 checkboxes - the mapping is not confirmed yet). Grants seen are per user only; the grantee list
+  (`GET /users/access-copy-sources`) holds users, no groups.
+- 'نوع المستند' offers بريد الكترونى / فاكس / خطاب. The 'المجلد' list shows each folder with its template ("بدون نموذج" when
+  none). Choosing a folder with a template adds "حقول الفهرسة — <template>" ("الحقول المعلَّمة بنجمة إلزامية، ولن يُرسَل الطلب
+  قبل إدخال قيمها."); fields are named "<label> مطلوب" when mandatory, lists are comboboxes "اختر قيمة". 'حفظ' with a
+  mandatory index field empty: alert **"لم تُدخل قيمة في: رقم خطاب الجهة، القيمة المالية، ..."** (nothing sent).
+- `POST /api/acm/archive {documentDate, subject, cabinetId, indexValues:[{archiveTemplateFieldId, stringValue|intValue|
+  dateValue}], initialAttachments:[]}`. **Bug seen 2026-12-06:** an optional date field left empty is sent as
+  `dateValue:""` and the server answers 400 "القيمة غير صحيحة." (target indexValues[n].dateValue), and the screen shows
+  nothing - a folder whose template has an optional date cannot be archived into unless that date is filled.
+- **Changed 2026-12-06 evening:** attachments are no longer uploaded when added: they travel inside `POST /archive` on
+  'حفظ' (the progress bar of each row is only shown and never clears - do not wait for it; with no 'نوع المستند' chosen
+  it stays forever, choosing a type hides it). Earlier: attachments uploaded as soon as they were added (one list item each: file name, progress bar "تقدّم رفع الملف <name>", size,
+  'إزالة المرفق'). Seen 2026-12-06: an **.exe is refused** ("لا يمكن إرفاق الملفات التنفيذية (.exe) فتم تخطيها: <name>"),
+  but a **.zip is accepted** although the screen allows only "ملفات PDF والصور وملفات أوفيس", and its upload **never
+  finishes** (stuck at its size; 'إزالة المرفق' does not remove it; the form keeps it when opened again in the same tab).
+  A 26 MB PDF was accepted but had not finished uploading after 3 minutes (unconfirmed: the server was slow that night).
+- A directly archived document is a **correspondence record**: read it with `GET /correspondence/{id}` (documentNumber
+  'YYYY/N/A', body, documentTypeName, cabinetName, attachments) and its index values with `GET /archive/{id}/index-values`;
+  `GET /archive/{id}` is not an API (it answers the web page). `DELETE /archive/{id}` leaves the record: remove a test
+  document with `DELETE /correspondence/{id}` then `/purge` (AcmApi.deleteArchivedDocument does both).
+- About 73 folders exist, many of them leftovers `auto-test-<runId>-أرشيف ...` of earlier runs (the server keeps a folder
+  that has held a document).
+- Requests found in the portal's own code (2026-12-06, ACM-03-05..23): **move** a document = `PUT /correspondence/{id}/cabinet
+  {targetCabinetId}`; **edit index data** = file it again: `POST /correspondence/{id}/archive {cabinetId, archiveTemplateId,
+  indexValues}` (there is no PUT on `/archive/{id}/index-values`). In a folder **without a template** this answers 400
+  "يجب إدخال البيانات." even for the admin - there is no index data to edit. **List** index values are sent as
+  `stringValue: <option text>` (a `lookupId` with the option id answers "إحدى قيم الفهرسة ليست من الخيارات المحددة...").
+  The template detail is `GET /templates/{id}?language=ar` (fields: archiveTemplateFieldId, templateFieldDataTypeId,
+  isRequired, options[{templateFieldOptionId, value}]).
+- 'صلاحيات الوصول' > 'المجموعة أو المستخدم' offers **users only** (each option: full name, then user name on a second line):
+  there are no groups, so TC152 (ACM-03-16, a grant to a group) fails.
+- Kept folders of the access cases: 'auto-test-kept-أرشيف الصلاحيات' with 'auto-test-kept-أرشيف صلاحيات الكرة' and
+  '...صلاحيات المالية' (no template); the kept 'أرشيف إدارة الكرة' (template 425, 5 mandatory fields) for index edits.
+  Two 'auto-test-kept-أرشيف بدون نموذج' exist (made by two parallel runs; both harmless).
+- Role templates: the server stores two hidden permissions with every template, `mailbox:actions-explicit` and
+  `register:actions-explicit`; the dialog never shows them. The dialog lists 35 permissions (see the catalogue above),
+  so TC124 (ACM-05-95, the sheet's 80 permissions in 13 groups) fails on the counts; saving and reopening work.
+- 'نادى الحوار' (TC157, ACM-03-21) had 35 documents on 2026-12-06 (the sheet says 34); the details match the tree.
 
 ### Correspondence, tasks, archive, reports (explored 2026-11-16 for ACM-07..15)
 - Register form `/secretary/register/new`: #directionId (وارد/صادر/تعميمات), #typeId (بريد الكترونى=1, فاكس=2, خطاب=3), #date,

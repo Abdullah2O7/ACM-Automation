@@ -173,6 +173,15 @@ export const keptArchive = {
     finance: `auto-test-kept-${archive.subFolders.finance}`,
   },
   template: `auto-test-kept-${archive.template}`,
+  /** A folder with no index template, for archiving straight from 'الأرشيف' > 'إضافة' (v11 TC125-TC140). */
+  plainFolder: 'auto-test-kept-أرشيف بدون نموذج',
+} as const;
+
+/** 'إضافة ملف إلى الأرشيف' (v11 TC125-TC140): its messages and its 'نوع المستند' values. */
+export const directArchive = {
+  subjectRequired: 'أدخل موضوع الوثيقة.',
+  folderRequired: 'اختر المجلد الذي يُحفَظ فيه الملف.',
+  missingIndexValues: /لم تُدخل قيمة في/,
 } as const;
 
 /** Status filter of 'المستخدمون' ('حالة الحساب'). */

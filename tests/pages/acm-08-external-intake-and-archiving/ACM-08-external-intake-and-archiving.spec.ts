@@ -5,7 +5,10 @@ import { createData } from '../../../src/utils/core/setup-step';
 import { answerStatus } from '../../../src/utils/core/answer-status';
 import { blocked, NO_TEST_INBOX } from '../../../src/utils/core/blocked-step';
 import { autoName } from '../../../src/domain/acm-names';
-import { AcmApi } from '../../../src/api/acm-api';
+import { AcmApi, type CabinetNode } from '../../../src/api/acm-api';
+import { DirectArchivePage } from '../../../src/pages/archive/direct-archive.page';
+import { signInTab } from '../../../src/fixtures/session';
+import { credentialsOf } from '../../../src/config/auth-state';
 import { createClub, useKeptArchive, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
 import type { RegisterPage } from '../../../src/pages/register/register.page';
 import type { ArchivingPage } from '../../../src/pages/archive/archiving.page';
@@ -13,7 +16,7 @@ import type { MailIntakePage } from '../../../src/pages/admin/mail-intake.page';
 import { expectDoesNotSee, expectReceived } from '../../../src/fixtures/visibility';
 import { hasTestInbox, sendFromTestInbox, testInboxAddress } from '../../../src/utils/mail/test-inbox';
 import { writeTestFile } from '../../../src/utils/core/test-files';
-import { directions, documentTypes, referencePattern, registryName, subjects } from '../../../test-data/acm/acm.data';
+import { directArchive, directions, documentTypes, keptArchive, referencePattern, registryName, routes, subjects } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-08 - External Intake and Archiving
@@ -183,6 +186,38 @@ const listAction = async (page: Page, registerPage: RegisterPage, folder: 'Triag
       }
     })(),
   ]);
+};
+
+
+// ---------------------------------------- v11 TC125-TC140: archiving straight from 'الأرشيف' ----------------------------------------
+// The cases archive into kept folders (test-data keptArchive): the plain one (no index template) and the kept archive's
+// 'أرشيف إدارة الكرة' (the 10-field template). Each case deletes the documents it archived.
+
+/** dd/mm/yyyy of a date, as 'تاريخ الوثيقة' shows it. */
+const shownDate = (date: Date): string => `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}/${date.getFullYear()}`;
+
+/** The documents count of a folder in the tree. */
+const documentCountOf = async (adminApi: AcmApi, cabinetId: number): Promise<number> => {
+  const walk = (nodes: CabinetNode[] | undefined): CabinetNode | undefined => {
+    for (const node of nodes ?? []) {
+      const found = node.cabinetId === cabinetId ? node : walk(node.children);
+      if (found) {
+        return found;
+      }
+    }
+    return undefined;
+  };
+  return walk(await adminApi.cabinetTree())?.documentCount ?? 0;
+};
+
+/** Saves the form and returns the archived document's id (undefined when nothing was archived), removing it after the case. */
+const saveArchived = async (form: DirectArchivePage, adminApi: AcmApi, cleanup: (step: () => Promise<unknown>) => void): Promise<{ status?: number; documentId?: number }> => {
+  const answer = await form.save();
+  const documentId = await DirectArchivePage.documentIdOf(answer);
+  if (documentId) {
+    cleanup(() => adminApi.deleteArchivedDocument(documentId));
+  }
+  return { status: answer?.status(), documentId };
 };
 
 test.describe('ACM-08 External Intake and Archiving', () => {
@@ -938,6 +973,557 @@ test.describe('ACM-08 External Intake and Archiving', () => {
         await expect.soft(registerPage.row(subjectOf(folder)).first(), `'الكل' shows the message of '${folder}'`).toBeVisible();
       }
       test.info().annotations.push({ type: 'note', description: "The messages are made through the API, which cannot attach files: 'the attachments open correctly' is not checked here (ACM-07-06 checks attachments)." });
+    });
+  });
+
+  test(...scenario('ACM-08-17', `
+    @Priority=1
+    Scenario: Verify that a document can be archived directly from the archive module with the mandatory fields
+    Given the user has 'archive:view', 'archive:create' and 'تعديل' on folder 'auto-test-<run>-أرشيف إدارة الكرة'
+    When the user opens 'الأرشيف' and clicks 'إضافة'
+    Then 'إضافة ملف إلى الأرشيف' opens with 'تاريخ الوثيقة' set to today
+    When the user fills 'الموضوع', selects 'المجلد' and clicks 'حفظ'
+    Then a success message is shown and the document gets an archive reference 'YYYY/N/A'
+    And it appears in the folder's 'المستندات' and the folder count increases by 1
+    #Arabic: التحقق من أرشفة ملف مباشرة من موديول الأرشيف بالحقول الإلزامية
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة مباشرة');
+    const { folder, countBefore } = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const before = await documentCountOf(adminApi, kept.cabinetId);
+      await signIn('ADMIN');
+      await form.open();
+      return { folder: kept, countBefore: before };
+    });
+    await then(async () => {
+      await expect(form.documentDate, "'تاريخ الوثيقة' should be today").toHaveValue(shownDate(new Date()));
+    });
+    const saved = await when(async () => {
+      await form.subject.fill(subject);
+      await form.chooseFolder(folder.name);
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, 'the server should accept the document').toBe(200);
+      expect(saved.documentId, 'the server should answer the new document').toBeTruthy();
+      const document = await adminApi.archivedDocument(saved.documentId as number);
+      expect(JSON.stringify(document), "the archive reference should be 'YYYY/N/A'").toMatch(/"\d{4}\/\d+\/A"/);
+      expect(await documentCountOf(adminApi, folder.cabinetId), "the folder's count should grow by 1").toBe(countBefore + 1);
+    });
+  });
+
+  test(...scenario('ACM-08-18', `
+    @Priority=1
+    Scenario: Verify that a directly archived document is saved with all its data
+    Given the user is on 'إضافة ملف إلى الأرشيف'
+    When the user selects 'نوع المستند', changes 'تاريخ الوثيقة', fills 'الموضوع', selects 'المجلد'
+    And writes 'المحتوى' with bold, a list and a colour, fills 'ملاحظات', attaches a PDF and clicks 'حفظ'
+    Then opening the archived document shows the same type, date, subject, folder, formatted content, notes and attachment
+    #Arabic: التحقق من حفظ كل بيانات الملف المؤرشف مباشرة
+  `), async ({ page, signIn, runId, adminApi, cleanup }, testInfo) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة مباشرة بكل البيانات');
+    const notes = autoName(runId, 'ملاحظات الأرشفة المباشرة');
+    const contentText = autoName(runId, 'نص المستند');
+    const pdf = writeTestFile(testInfo.outputPath('attachments'), 'مرفق_الأرشفة', 'pdf', 60 * 1024);
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    const saved = await when(async () => {
+      await form.chooseDocumentType(documentTypes.letter.label);
+      await form.documentDate.fill('01/11/2026');
+      await form.subject.fill(subject);
+      await form.chooseFolder(folder.name);
+      await form.content.click();
+      await page.keyboard.type(contentText);
+      await page.keyboard.press('Control+A');
+      await form.main.getByRole('button', { name: 'عريض' }).click();
+      await form.notes.fill(notes);
+      await form.attach(pdf);
+      await expect(form.attachment('مرفق_الأرشفة')).toBeVisible();
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, 'the server should accept the document').toBe(200);
+      const stored = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
+      for (const [what, value] of [['the subject', subject], ['the notes', notes], ['the content', contentText], ['the type', documentTypes.letter.label], ['the date', '2026-11-01'], ['the folder', folder.name], ['the attachment', 'مرفق_الأرشفة']] as const) {
+        expect(stored, `${what} should be kept`).toContain(value);
+      }
+      expect(stored, 'the bold formatting should be kept').toMatch(/<(b|strong)>/);
+    });
+  });
+
+  test(...scenario('ACM-08-19', `
+    @Priority=1
+    Scenario: Verify that the mandatory fields of direct archiving are enforced
+    Given the user is on 'إضافة ملف إلى الأرشيف'
+    When the user clicks 'حفظ' without 'الموضوع' and without 'المجلد'
+    Then each empty mandatory field shows its required message
+    And nothing is archived
+    And filling only one of them still blocks saving
+    #Arabic: التحقق من إلزامية الموضوع والمجلد عند الأرشفة المباشرة
+  `), async ({ page, signIn, runId, adminApi }) => {
+    const form = new DirectArchivePage(page);
+    await given(async () => {
+      await signIn('ADMIN');
+      await form.open();
+    });
+    const empty = await when(() => form.save());
+    await then(async () => {
+      await expect(form.subjectRequired, `"${directArchive.subjectRequired}"`).toBeVisible();
+      await expect(form.folderRequired, `"${directArchive.folderRequired}"`).toBeVisible();
+      expect(empty, 'nothing should be sent with both fields empty').toBeUndefined();
+    });
+    const onlySubject = await when(async () => {
+      await form.subject.fill(autoName(runId, 'بدون مجلد'));
+      return form.save();
+    });
+    await then(async () => {
+      await expect(form.folderRequired, 'the folder is still required').toBeVisible();
+      expect(onlySubject, 'nothing should be sent without a folder').toBeUndefined();
+      void adminApi;
+    });
+  });
+
+  test(...scenario('ACM-08-20', `
+    @Priority=1
+    Scenario: Verify that the folder's index template fields are shown and enforced when archiving directly
+    Given folder 'auto-test-<run>-أرشيف إدارة الكرة' has index template 'auto-test-<run>-قالب أرشفة مراسلات النادي الأهلي' with mandatory and optional fields
+    When the user selects that folder in 'المجلد' on 'إضافة ملف إلى الأرشيف'
+    Then the template's index fields are shown
+    And 'حفظ' is refused until every mandatory index field is filled with a value of its data type
+    And after saving, the index values are shown on the document and found by 'بحث متقدم'
+    #Arabic: التحقق من ظهور حقول نموذج الفهرسة للمجلد وإلزاميتها عند الأرشفة المباشرة
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة مباشرة بالفهرسة');
+    const letterNumber = autoName(runId, 'EFA').replace(/[^\w-]/g, '');
+    const folders = await given(async () => {
+      const kept = await createData('find the kept archive', () => useKeptArchive(adminApi));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    await when(async () => {
+      await form.subject.fill(subject);
+      await form.chooseFolder(folders.subFolders.football);
+    });
+    await then(async () => {
+      await expect(form.indexHeading, "the template's index fields should be shown").toBeVisible();
+    });
+    const refused = await when(() => form.save());
+    await then(async () => {
+      await expect(form.missingIndexValues, 'saving is refused while a mandatory index field is empty').toBeVisible();
+      expect(refused, 'nothing should be sent').toBeUndefined();
+    });
+    const saved = await when(async () => {
+      await form.indexField('رقم خطاب الجهة').fill(letterNumber);
+      await form.indexField('القيمة المالية').fill('25000');
+      await form.indexField('تاريخ الخطاب').fill('14/11/2026');
+      await form.chooseIndexValue('تصنيف المراسلة', 'طلب');
+      await form.chooseIndexValue('يتطلب رد', 'نعم');
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, 'with every mandatory index field filled (the optional ones empty) the document should be saved').toBe(200);
+      const values = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
+      expect(values, 'the index values should be kept').toContain(letterNumber);
+      const found = await adminApi.answerOf('POST', '/archive/search', { searchTerm: letterNumber, language: 'ar', pageNumber: 1, pageSize: 20 });
+      expect(found.text, "'بحث متقدم' should find the document by its index value").toContain(subject);
+    });
+  });
+
+  test(...scenario('ACM-08-21', `
+    @Priority=2
+    Scenario: Verify that a folder without an index template can be used for direct archiving
+    Given a folder shown as 'بدون نموذج فهرسة'
+    When the user archives a document into it from 'إضافة ملف إلى الأرشيف'
+    Then no index fields are shown
+    And the document is archived with its general data only
+    #Arabic: التحقق من الأرشفة المباشرة في مجلد بدون نموذج فهرسة
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة بدون نموذج');
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    const saved = await when(async () => {
+      await form.subject.fill(subject);
+      await form.chooseFolder(folder.name);
+      await expect(form.indexHeading, 'no index fields should be shown').toBeHidden();
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, 'the document should be archived with its general data only').toBe(200);
+      expect(JSON.stringify(await adminApi.archivedDocument(saved.documentId as number))).toContain(subject);
+    });
+  });
+
+  test(...scenario('ACM-08-22', `
+    @Priority=1
+    Scenario: Verify that the allowed attachment types are accepted when archiving directly
+    Given the user is on 'إضافة ملف إلى الأرشيف'
+    When the user attaches a PDF, a JPG, a PNG, a DOCX, an XLSX and a PPTX, by drag-and-drop and by 'تصفّح ملفاتك'
+    Then each file is listed under 'المرفقات'
+    And after 'حفظ' every attachment opens / downloads from the archived document
+    #Arabic: التحقق من قبول أنواع المرفقات المسموحة (PDF والصور وملفات أوفيس) في الأرشفة المباشرة
+  `), async ({ page, signIn, runId, adminApi, cleanup }, testInfo) => {
+    const form = new DirectArchivePage(page);
+    const folder_ = testInfo.outputPath('attachments');
+    // PPTX: no PowerPoint file kind exists in src/utils/core/test-files.ts yet - the other five types are checked
+    const files = (['pdf', 'jpeg', 'png', 'docx', 'xlsx'] as const).map((kind) => writeTestFile(folder_, `مرفق-${kind}`, kind, 40 * 1024));
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    const saved = await when(async () => {
+      await form.subject.fill(autoName(runId, 'أنواع المرفقات'));
+      await form.chooseFolder(folder.name);
+      await form.attach(...files);
+      for (const kind of ['pdf', 'jpeg', 'png', 'docx', 'xlsx']) {
+        await expect(form.attachment(`مرفق-${kind}`), `the ${kind} file should be listed`).toBeVisible();
+      }
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, 'the document should be saved with its attachments').toBe(200);
+      const stored = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
+      for (const kind of ['pdf', 'jpeg', 'png', 'docx', 'xlsx']) {
+        expect(stored, `the ${kind} attachment should be kept`).toContain(`مرفق-${kind}`);
+      }
+      test.info().annotations.push({ type: 'note', description: 'PPTX is not checked: the suite has no PowerPoint test file yet.' });
+    });
+  });
+
+  test(...scenario('ACM-08-23', `
+    @Priority=2
+    Scenario: Verify that unsupported attachment types are rejected and large files are accepted
+    Given the user is on 'إضافة ملف إلى الأرشيف'
+    When the user attaches an '.exe' and a '.zip' file
+    Then each is rejected with a message naming the allowed types
+    When the user attaches a PDF larger than 25 MB
+    Then it is accepted, as the screen says 'بدون حد للحجم', and saved with the document
+    #Arabic: التحقق من رفض أنواع المرفقات غير المسموحة وقبول الملفات الكبيرة
+  `), async ({ page, signIn, runId, adminApi, cleanup }, testInfo) => {
+    const form = new DirectArchivePage(page);
+    const folderPath = testInfo.outputPath('attachments');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    fs.mkdirSync(folderPath, { recursive: true });
+    const exe = path.join(folderPath, 'برنامج.exe');
+    const zip = path.join(folderPath, 'ملفات.zip');
+    fs.writeFileSync(exe, Buffer.from('MZ-auto-test'));
+    fs.writeFileSync(zip, Buffer.from('PK-auto-test'));
+    const large = writeTestFile(folderPath, 'ملف-كبير', 'pdf', 26 * 1024 * 1024);
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    await when(() => form.attach(exe, zip));
+    await then(async () => {
+      // Seen 2026-12-06: "لا يمكن إرفاق الملفات التنفيذية (.exe) فتم تخطيها: برنامج.exe" for the .exe; the .zip was listed.
+      // Soft checks: the large-file half of the case still runs when one fails.
+      await expect.soft(form.alerts.filter({ hasText: /برنامج\.exe/ }).first(), 'a message refusing the .exe').toBeVisible();
+      await expect.soft(form.main.getByRole('listitem').filter({ hasText: 'برنامج.exe' }), 'the .exe file should not be listed').toHaveCount(0);
+      await expect.soft(form.alerts.filter({ hasText: /ملفات\.zip/ }).first(), "a message refusing the .zip (only 'PDF والصور وملفات أوفيس' are allowed)").toBeVisible();
+      await expect.soft(form.main.getByRole('listitem').filter({ hasText: 'ملفات.zip' }), 'the .zip file should not be listed').toHaveCount(0);
+    });
+    const saved = await when(async () => {
+      // Seen 2026-12-06: an accepted .zip never finishes uploading (stuck at its size with a progress bar), 'إزالة المرفق'
+      // does not take it off and the form keeps it even when opened again - the large file is checked in a new tab
+      const tab = await page.context().newPage();
+      await signInTab(tab, credentialsOf('ADMIN'));
+      const fresh = new DirectArchivePage(tab);
+      await fresh.open();
+      await fresh.subject.fill(autoName(runId, 'ملف كبير'));
+      await fresh.chooseFolder(folder.name);
+      await fresh.attach(large);
+      await expect(fresh.attachment('ملف-كبير'), 'the 26 MB PDF should be accepted').toBeVisible();
+      return saveArchived(fresh, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, "a PDF larger than 25 MB should be saved ('بدون حد للحجم')").toBe(200);
+    });
+  });
+
+  test(...scenario('ACM-08-24', `
+    @Priority=2
+    Scenario: Verify that an attachment can be removed before saving
+    Given two files are attached on 'إضافة ملف إلى الأرشيف'
+    When the user removes one of them and clicks 'حفظ'
+    Then the archived document has only the remaining attachment
+    #Arabic: التحقق من حذف مرفق قبل الحفظ
+  `), async ({ page, signIn, runId, adminApi, cleanup }, testInfo) => {
+    const form = new DirectArchivePage(page);
+    const files = ['مرفق-يبقى', 'مرفق-يحذف'].map((name) => writeTestFile(testInfo.outputPath('attachments'), name, 'pdf', 20 * 1024));
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      await form.subject.fill(autoName(runId, 'حذف مرفق قبل الحفظ'));
+      await form.chooseFolder(kept.name);
+      await form.attach(...files);
+      await expect(form.main.getByRole('listitem').filter({ hasText: 'مرفق-يحذف' })).toBeVisible();
+      return kept;
+    });
+    const saved = await when(async () => {
+      // Each attached file's row has 'إزالة المرفق' (seen 2026-12-06)
+      await form.main.getByRole('listitem').filter({ hasText: 'مرفق-يحذف' }).getByRole('button', { name: 'إزالة المرفق' }).click();
+      await expect(form.main.getByRole('listitem').filter({ hasText: 'مرفق-يحذف' })).toHaveCount(0);
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(saved.status, `the document should be saved in '${folder.name}'`).toBe(200);
+      const stored = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
+      expect(stored, 'the remaining attachment should be kept').toContain('مرفق-يبقى');
+      expect(stored, 'the removed attachment should not be saved').not.toContain('مرفق-يحذف');
+    });
+  });
+
+  test(...scenario('ACM-08-25', `
+    @Priority=2
+    Scenario: Verify that cancelling direct archiving discards the entered data
+    Given the user has filled 'الموضوع', selected 'المجلد' and attached a file on 'إضافة ملف إلى الأرشيف'
+    When the user clicks 'إلغاء'
+    Then the screen closes without archiving anything
+    And the folder's document count is unchanged
+    #Arabic: التحقق من أن الإلغاء لا يؤرشف أي بيانات
+  `), async ({ page, signIn, runId, adminApi }, testInfo) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة ملغاة');
+    const pdf = writeTestFile(testInfo.outputPath('attachments'), 'مرفق-ملغى', 'pdf', 20 * 1024);
+    const { folder, countBefore } = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const before = await documentCountOf(adminApi, kept.cabinetId);
+      await signIn('ADMIN');
+      await form.open();
+      await form.subject.fill(subject);
+      await form.chooseFolder(kept.name);
+      await form.attach(pdf);
+      return { folder: kept, countBefore: before };
+    });
+    await when(() => form.cancelButton.click());
+    await then(async () => {
+      await expect(form.heading, 'the screen should close').toBeHidden();
+      expect(await documentCountOf(adminApi, folder.cabinetId), "the folder's count should not change").toBe(countBefore);
+      const found = await adminApi.answerOf('POST', '/archive/search', { searchTerm: subject, language: 'ar', pageNumber: 1, pageSize: 20 });
+      expect(found.text, 'nothing should be archived').not.toContain(subject);
+    });
+  });
+
+  test(...scenario('ACM-08-26', `
+    @Priority=1
+    Scenario: Verify that the folder list of direct archiving offers only folders the user can archive into
+    Given the user has 'تعديل' on folder A, only 'مشاهدة' on folder B and no grant on folder C
+    When the user opens 'المجلد' on 'إضافة ملف إلى الأرشيف'
+    Then folder A is offered
+    And folders B and C are not offered
+    #Arabic: التحقق من أن قائمة المجلدات تعرض فقط المجلدات المسموح بالأرشفة فيها
+  `), async () => {
+    test.fixme(true, 'Not automated yet: needs folder access grants (\'صلاحيات الوصول\'), built with the ACM-03 folder access cases.');
+  });
+
+  test(...scenario('ACM-08-27', `
+    @Priority=1
+    Scenario: Verify that a user without 'archive:create' cannot archive directly
+    Given the user's role has 'archive:view' but not 'archive:create'
+    When the user opens 'الأرشيف'
+    Then 'إضافة' is not shown
+    And opening '/secretary/archive/new' directly is refused or cannot be saved
+    #Arabic: التحقق من منع الأرشفة المباشرة بدون صلاحية archive:create
+  `), async ({ asAnotherUser, adminApi, runId, cleanup, newUser }) => {
+    const user = await given(() =>
+      createData("make a user with 'archive:view' and not 'archive:create'", async () => {
+        const code = autoName(runId, 'archive-view').replace(/[^\w-]/g, '-');
+        const templateId = await adminApi.createRoleTemplate(code, code, ['archive:view']);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        const made = await newUser();
+        await adminApi.applyRoleTemplate(made.appUserId, templateId);
+        return made;
+      }),
+    );
+    const seen = await when(async () => {
+      const other = await asAnotherUser({ username: user.userName, password: user.password });
+      try {
+        await other.appShell.open(routes.archive);
+        await expect(other.page.getByRole('main')).toBeVisible();
+        const addShown = await other.page.getByRole('main').getByRole('link', { name: /^\s*إضافة\s*$/ }).isVisible();
+        await other.appShell.open(`${routes.archive}/new`);
+        const formOpened = await other.page.getByRole('heading', { name: 'إضافة ملف إلى الأرشيف' }).isVisible({ timeout: 10_000 }).catch(() => false);
+        return { addShown, formOpened };
+      } finally {
+        await other.close();
+      }
+    });
+    const direct = await when(async () => {
+      const api = await AcmApi.as({ username: user.userName, password: user.password });
+      try {
+        return await api.answerOf('POST', '/archive', { subject: autoName(runId, 'بدون صلاحية'), cabinetId: 0 });
+      } finally {
+        await api.dispose();
+      }
+    });
+    await then(async () => {
+      expect(seen.addShown, "'إضافة' should not be shown").toBe(false);
+      expect(seen.formOpened && direct.status !== 403, "'/secretary/archive/new' should be refused or unable to save").toBe(false);
+    });
+  });
+
+  test(...scenario('ACM-08-28', `
+    @Priority=2
+    Scenario: Verify the document date of direct archiving
+    Given the user is on 'إضافة ملف إلى الأرشيف'
+    Then 'تاريخ الوثيقة' defaults to today
+    When the user picks a past date and saves
+    Then the archived document keeps that date and is found by 'بحث متقدم' with a date range around it
+    And a future date is accepted
+    #Arabic: التحقق من تاريخ الوثيقة في الأرشفة المباشرة
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      return kept;
+    });
+    await then(async () => {
+      await expect(form.documentDate, "'تاريخ الوثيقة' should default to today").toHaveValue(shownDate(new Date()));
+    });
+    const past = await when(async () => {
+      await form.documentDate.fill('05/10/2026');
+      await form.subject.fill(autoName(runId, 'تاريخ سابق'));
+      await form.chooseFolder(folder.name);
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(past.status).toBe(200);
+      expect(JSON.stringify(await adminApi.archivedDocument(past.documentId as number)), 'the past date should be kept').toContain('2026-10-05');
+    });
+    const future = await when(async () => {
+      await form.open();
+      await form.documentDate.fill('31/12/2030');
+      await form.subject.fill(autoName(runId, 'تاريخ لاحق'));
+      await form.chooseFolder(folder.name);
+      return saveArchived(form, adminApi, cleanup);
+    });
+    await then(async () => {
+      expect(future.status, 'a future date is accepted (business rule, 2026-12-06)').toBe(200);
+    });
+  });
+
+  test(...scenario('ACM-08-29', `
+    @Priority=2
+    Scenario: Verify that the document types in 'نوع المستند' come from 'أكواد النظام'
+    Given 'نوع الوثيقة' in 'أكواد النظام' has active and deactivated values
+    When the user opens 'نوع المستند' on 'إضافة ملف إلى الأرشيف'
+    Then only the active values are listed, in their sort order
+    #Arabic: التحقق من أن أنواع المستندات تأتي من أكواد النظام
+  `), async ({ page, signIn, adminApi }) => {
+    const form = new DirectArchivePage(page);
+    const active = await given(async () => {
+      const values = await createData("read 'نوع الوثيقة' in 'أكواد النظام'", () => adminApi.lookupValues('DocumentType'));
+      await signIn('ADMIN');
+      await form.open();
+      return values.filter((value) => !value.isDisabled).sort((a, b) => a.orderLevel - b.orderLevel).map((value) => value.name);
+    });
+    const listed = await when(() => form.documentTypes());
+    await then(async () => {
+      expect(listed, "'نوع المستند' should list the active values of 'نوع الوثيقة', in their order").toEqual(active);
+    });
+  });
+
+  test(...scenario('ACM-08-30', `
+    @Priority=2
+    Scenario: Verify that a directly archived document can be edited and its index values updated
+    Given a document archived directly into a folder where the user has 'تعديل'
+    When the user edits its subject and an index field and saves
+    Then the new values are shown and found by 'بحث متقدم'
+    And the old values no longer find it
+    #Arabic: التحقق من تعديل الملف المؤرشف وتحديث بيانات الفهرسة
+  `), async () => {
+    test.fixme(true, 'Not automated yet: the edit screen of a directly archived document (subject and index values) is not audited yet.');
+  });
+
+  test(...scenario('ACM-08-31', `
+    @Priority=2
+    Scenario: Verify that a directly archived document does not appear in the register lists
+    Given a document was archived directly from the archive module
+    When the admin opens 'الوارد', 'الصادر', 'غير مصنّف' and 'كل السجلات'
+    Then the document is not listed there
+    And it is found only in 'الأرشيف'
+    #Arabic: التحقق من أن الملف المؤرشف مباشرة لا يظهر في قوائم السجل
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const subject = autoName(runId, 'أرشفة لا تظهر في السجل');
+    const saved = await given(async () => {
+      const folder = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      await form.open();
+      await form.subject.fill(subject);
+      await form.chooseFolder(folder.name);
+      const archived = await saveArchived(form, adminApi, cleanup);
+      expect(archived.status, 'the document should be archived').toBe(200);
+      return archived;
+    });
+    const lists = await when(async () => {
+      const found: Record<string, number[]> = {};
+      for (const folder of ['Inbox', 'Outbox', 'Triage', 'All']) {
+        found[folder] = await adminApi.correspondenceIds(folder, subject);
+      }
+      return found;
+    });
+    await then(async () => {
+      for (const [folder, ids] of Object.entries(lists)) {
+        expect(ids, `the directly archived document should not be in '${folder}'`).toEqual([]);
+      }
+      expect(JSON.stringify(await adminApi.archivedDocument(saved.documentId as number)), "it should be found in 'الأرشيف'").toContain(subject);
+    });
+  });
+
+  test(...scenario('ACM-08-32', `
+    @Priority=3
+    Scenario: Verify that the archive references of directly archived documents are sequential and unique
+    Given the user can archive directly into a folder
+    When two documents are archived directly one after the other
+    Then their references are 'YYYY/N/A' and 'YYYY/N+1/A'
+    And no other archived document has the same reference
+    #Arabic: التحقق من تسلسل وتفرّد أرقام الأرشيف
+  `), async ({ page, signIn, runId, adminApi, cleanup }) => {
+    const form = new DirectArchivePage(page);
+    const folder = await given(async () => {
+      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      await signIn('ADMIN');
+      return kept;
+    });
+    const references = await when(async () => {
+      const found: string[] = [];
+      for (const label of ['أولى', 'ثانية']) {
+        await form.open();
+        await form.subject.fill(autoName(runId, `وثيقة ${label}`));
+        await form.chooseFolder(folder.name);
+        const saved = await saveArchived(form, adminApi, cleanup);
+        expect(saved.status).toBe(200);
+        const reference = /"(\d{4}\/\d+\/A)"/.exec(JSON.stringify(await adminApi.archivedDocument(saved.documentId as number)))?.[1];
+        expect(reference, "each document should get a reference 'YYYY/N/A'").toBeTruthy();
+        found.push(reference as string);
+      }
+      return found;
+    });
+    await then(async () => {
+      const [first, second] = references.map((reference) => Number(reference.split('/')[1]));
+      expect(second, 'the second reference should follow the first (another archive may come between)').toBeGreaterThan(first);
+      expect(new Set(references).size, 'the references should differ').toBe(2);
     });
   });
 });

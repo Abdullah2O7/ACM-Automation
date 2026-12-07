@@ -1,0 +1,3 @@
+{
+  "ACM-03-20": "Not applicable (TC156, user decision 2026-12-06): this build has no 'cabinets:bypassacl' permission. GET /users/access-catalogue offers 35 permissions and not this one; a role template sent with it is saved without it."
+}

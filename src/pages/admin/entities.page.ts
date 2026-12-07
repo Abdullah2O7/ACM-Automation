@@ -3,6 +3,8 @@ import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
 import { answerStatus } from '../../utils/core/answer-status';
 import { actionTimeout, acmTimeouts } from '../../config/timeouts';
+import { newRunId } from '../../domain/acm-names';
+import { TEST_DATA_PREFIX } from '../../domain/test-data-naming';
 
 /**
  * 'الجهات' (/secretary/addressbook), as seen on the live portal (2026-11-16).
@@ -45,9 +47,9 @@ export class EntitiesPage extends BasePage {
       await this.dialog.locator('#ab-type').click();
       await this.page.getByRole('option', { name: entity.type === 'external' ? /خارج/ : /داخل/ }).first().click();
     }
-    if (entity.email) {
-      await this.dialog.locator('#ab-email').fill(entity.email);
-    }
+    // 'البريد الإلكتروني' is required for an entity since the December 2026 build ('هذا الحقل مطلوب.'): a case that does
+    // not care about the address gets a unique test one.
+    await this.dialog.locator('#ab-email').fill(entity.email ?? `${TEST_DATA_PREFIX}-${newRunId()}@example.com`);
     await this.save();
   }
 

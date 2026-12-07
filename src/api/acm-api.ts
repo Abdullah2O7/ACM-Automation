@@ -149,6 +149,26 @@ export class AcmApi {
     return body.value as T;
   }
 
+  /**
+   * The HTTP status the server answers a call with, and its error message - without throwing. For permission checks:
+   * a call the account's permissions do not allow answers 403 before the server looks at the record or the body.
+   */
+  async answerOf(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: unknown): Promise<{ status: number; message: string; text: string }> {
+    const response = await this.context.fetch(`${apiBase()}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.token}` },
+      ...(data === undefined ? {} : { data }),
+    });
+    const text = await response.text();
+    let message = text.slice(0, 200);
+    try {
+      message = (JSON.parse(text) as Envelope<unknown>).errorMessage ?? message;
+    } catch {
+      // not JSON: keep the start of the text
+    }
+    return { status: response.status(), message, text };
+  }
+
   // ---------------------------------------------- Entities and persons ----------------------------------------------
 
   /** A main (or, with `parentId`, sub-) entity; `type` 1 = internal (داخلى), 2 = external (خارجى). Returns its id. */
@@ -613,6 +633,44 @@ export class AcmApi {
 
   deleteCabinet(cabinetId: number): Promise<unknown> {
     return this.call('DELETE', `/cabinets/${cabinetId}`);
+  }
+
+  /**
+   * A document archived straight into a folder ('إضافة ملف إلى الأرشيف'), as the server has it: it is a correspondence
+   * record (GET /correspondence/{id}: documentNumber 'YYYY/N/A', subject, body, documentTypeName, documentDate,
+   * cabinetName, attachments, ...) with its index values (GET /archive/{id}/index-values). GET /archive/{id} is not an API.
+   */
+  async archivedDocument(documentId: number): Promise<Record<string, unknown>> {
+    const record = await this.call<Record<string, unknown>>('GET', `/correspondence/${documentId}?language=ar`);
+    const indexValues = await this.call<unknown[]>('GET', `/archive/${documentId}/index-values`).catch(() => []);
+    return { ...record, indexValues };
+  }
+
+  /**
+   * Removes an archived document (a case's own) for good: DELETE /archive/{id} alone leaves the record, so it is also
+   * deleted and purged as a correspondence.
+   */
+  async deleteArchivedDocument(documentId: number): Promise<void> {
+    await this.call('DELETE', `/archive/${documentId}`).catch(() => undefined);
+    await this.purgeCorrespondence(documentId);
+  }
+
+  /**
+   * A folder with no index template that cases archive into straight from 'الأرشيف' > 'إضافة', kept between runs like the
+   * kept archive (the server keeps any folder that has held a document): found by name, made when missing.
+   */
+  async keptPlainFolder(name: string): Promise<CabinetNode> {
+    const find = (nodes: CabinetNode[] | undefined): CabinetNode | undefined => nodes?.find((node) => node.name === name);
+    const existing = find(await this.cabinetTree());
+    if (existing) {
+      return existing;
+    }
+    await this.createCabinet(name);
+    const made = find(await this.cabinetTree());
+    if (!made) {
+      throw new Error(`CABINET_NOT_FOUND: "${name}" was not listed after it was made.`);
+    }
+    return made;
   }
 
   /**

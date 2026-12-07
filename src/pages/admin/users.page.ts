@@ -31,7 +31,8 @@ export class UsersPage extends BasePage {
 
   // The 'مستخدم جديد' dialog
   readonly personPicker = this.page.locator('#user-person');
-  readonly personSearch = this.page.getByPlaceholder('شخص في الجهات');
+  // 'شخص في الجهات' until the December 2026 build, 'شخص أو جهة داخلية في الجهات' since (the picker offers internal entities too).
+  readonly personSearch = this.page.getByPlaceholder(/^شخص( أو جهة داخلية)? في الجهات$/);
   readonly userName = this.page.locator('#user-name');
   readonly fullName = this.page.locator('#user-full-name');
   readonly email = this.page.locator('#user-email');
