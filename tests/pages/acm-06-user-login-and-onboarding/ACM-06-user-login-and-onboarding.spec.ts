@@ -30,13 +30,16 @@ test.describe('ACM-06 User Login and Onboarding', () => {
     await then(async () => {
       // Not signed in: the form asks for a new password instead
       await expect(page.getByText(messages.temporaryPasswordAccepted)).toBeVisible();
-      await loginPage.expectOnLoginPage();
+      // Since December 2026 the sign-in goes straight to the new-password form (/login/password), filled in
+      await expect(page).toHaveURL(/\/login(\/password)?(\?|$)/);
       // No page of the system opens before the password is changed
       await loginPage.expectRouteRedirectsToLogin(routes.register);
       // Setting a new password is what lets the user in
       await loginPage.open();
       await loginPage.signIn(user.userName, user.temporaryPassword);
-      await loginPage.chooseNewPasswordLink.click();
+      if (await loginPage.chooseNewPasswordLink.isVisible()) {
+        await loginPage.chooseNewPasswordLink.click();
+      }
       await loginPage.chooseNewPassword(user.userName, user.temporaryPassword, autoPassword(runId));
       await appShell.expectSignedIn();
     });

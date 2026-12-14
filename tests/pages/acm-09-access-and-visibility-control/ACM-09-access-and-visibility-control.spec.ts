@@ -5,7 +5,7 @@ import { autoName } from '../../../src/domain/acm-names';
 import { AcmApi } from '../../../src/api/acm-api';
 import { credentialsOf } from '../../../src/config/auth-state';
 import { createClub, createFootballAssociation, credentialsOfPerson, type Club } from '../../../src/fixtures/club';
-import { expectDoesNotSee, expectReceived, expectSeesInRegister, expectAdminSees } from '../../../src/fixtures/visibility';
+import { expectNotReceived, expectReceived, expectSeesInRegister, expectAdminSees, expectAdminSeesNotReceived } from '../../../src/fixtures/visibility';
 import { directions, documentTypes, subjects } from '../../../test-data/acm/acm.data';
 
 //========================================================================
@@ -55,7 +55,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
     #Arabic: التحقق من أن البريد الموجّه لكريم حسن لا يطّلع عليه أحد غيره حتى زميله في نفس الإدارة أو الأدمن
   `), async ({ runId, adminApi, cleanup, newUser, asAnotherUser }) => {
     const subject = autoName(runId, subjects.coachReport);
-    const { club, documentId } = await given(() =>
+    const { club } = await given(() =>
       createData('create the club with users and the mail directed to كريم حسن', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
@@ -67,8 +67,9 @@ test.describe('ACM-09 Access and Visibility Control', () => {
     await then(() => expectReceived(karim, subject, 'كريم حسن'));
     for (const name of ['عمرو فتحي', 'محمد عادل', 'منى سعيد', 'هشام رضا', 'admin']) {
       const other = await when(() => asAnotherUser(name === 'admin' ? credentialsOf('ADMIN') : credentialsOfPerson(club.person(name))));
-      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not see it
-      await then(() => (name === 'admin' ? expectAdminSees(other, subject) : expectDoesNotSee(other, documentId, subject, name)));
+      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not receive it. A user who may open
+      // 'المخاطبات الرسمية' sees every record there (team rule 2026-12-13), so only their internal mail and search are checked
+      await then(() => (name === 'admin' ? expectAdminSeesNotReceived(other, subject) : expectNotReceived(other, subject, name)));
     }
     test.info().annotations.push({ type: 'note', description: 'Counters are not compared here: they count every record of the shared portal, so one record more or less cannot be told apart reliably.' });
   });
@@ -105,7 +106,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
     #Arabic: التحقق من عدم ظهور بريد إدارة العضويات لمن هم خارجها حتى لو من الجهة الرئيسية
   `), async ({ runId, adminApi, cleanup, newUser, asAnotherUser }) => {
     const subject = autoName(runId, subjects.membershipFees);
-    const { club, documentId } = await given(() =>
+    const { club } = await given(() =>
       createData('create the club with users and the mail directed to إدارة العضويات', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
@@ -113,10 +114,12 @@ test.describe('ACM-09 Access and Visibility Control', () => {
         return { club: madeClub, documentId: id };
       }),
     );
-    for (const name of ['محمد عادل', 'كريم حسن', 'عمرو فتحي', 'هشام رضا']) {
-      const other = await when(() => asAnotherUser(credentialsOfPerson(club.person(name))));
-      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not see it
-      await then(() => (name === 'admin' ? expectAdminSees(other, subject) : expectDoesNotSee(other, documentId, subject, name)));
+    // The admin too (team, 2026-12-13): sees it in the register's 'الكل' but not in the admin's own internal mail
+    for (const name of ['محمد عادل', 'كريم حسن', 'عمرو فتحي', 'هشام رضا', 'admin']) {
+      const other = await when(() => asAnotherUser(name === 'admin' ? credentialsOf('ADMIN') : credentialsOfPerson(club.person(name))));
+      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not receive it. A user who may open
+      // 'المخاطبات الرسمية' sees every record there (team rule 2026-12-13), so only their internal mail and search are checked
+      await then(() => (name === 'admin' ? expectAdminSeesNotReceived(other, subject) : expectNotReceived(other, subject, name)));
     }
   });
 

@@ -1,17 +1,17 @@
 import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { asSetup } from '../../../src/utils/core/setup-step';
-import { autoName } from '../../../src/domain/acm-names';
+import { autoEmail, autoName } from '../../../src/domain/acm-names';
 import { blocked, NO_TEST_INBOX } from '../../../src/utils/core/blocked-step';
 import { hasTestInbox, testInboxAddress, waitForTestInboxMail } from '../../../src/utils/mail/test-inbox';
 import { keptLookupValues, languages, lookupTables, mailboxStatus, messages, routes } from '../../../test-data/acm/acm.data';
 
-/** A lookup value of the case's own: a Latin code (AT + run id) and labels prefixed auto-test-. */
+/** A lookup value of the case's own: a Latin code (AT + the case's number) and labels ending with the number. */
 const lookupValue = (runId: string, label: string) => ({
   code: `AT${runId.toUpperCase()}`,
   ar: autoName(runId, label),
-  en: autoName(runId, 'value'),
-  fr: autoName(runId, 'valeur'),
+  en: autoName(runId, 'Hawar value'),
+  fr: autoName(runId, 'Valeur Hawar'),
 });
 
 /** A valid PNG, padded past the 1 MB the logo allows. */
@@ -285,9 +285,9 @@ test.describe('ACM-01 Login and System Settings', () => {
       await signIn('ADMIN');
       await settingsPage.open();
     });
-    await when(() => settingsPage.chooseLogo({ name: 'auto-test-logo.png', mimeType: 'image/png', buffer: pngOfSize(1_250_000) }));
+    await when(() => settingsPage.chooseLogo({ name: 'شعار نادي الحوار.png', mimeType: 'image/png', buffer: pngOfSize(1_250_000) }));
     await then(() => expect(page.getByText(messages.logoTooLarge).first()).toBeVisible());
-    await when(() => settingsPage.chooseLogo({ name: 'auto-test-logo.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }));
+    await when(() => settingsPage.chooseLogo({ name: 'شعار نادي الحوار.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }));
     await then(() => expect(page.getByText(messages.logoWrongType).first()).toBeVisible());
   });
 
@@ -302,7 +302,7 @@ test.describe('ACM-01 Login and System Settings', () => {
   `), async ({ page, signIn, runId, settingsPage }) => {
     // Read-only (team decision 2026-11-17): the portal's settings must not be changed. The form is filled and left with
     // 'إلغاء'; what a saved mailbox shows is checked on the mailbox already configured. Any settings save is stopped.
-    const typed = { host: 'auto-test.invalid', port: 993, userName: `${autoName(runId, 'mailbox')}@example.com`, appPassword: `Auto#${runId}` };
+    const typed = { host: 'hawar-test.invalid', port: 993, userName: autoEmail(runId, 'mailbox'), appPassword: `Hawar#${runId}` };
     const stopped = await given(async () => {
       await signIn('ADMIN');
       const guard = await settingsPage.blockSettingsWrites();

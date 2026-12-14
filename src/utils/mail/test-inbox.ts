@@ -30,7 +30,7 @@ export const testInboxAddress = (): string => {
 };
 
 /** Sends an e-mail from the test inbox. */
-export const sendFromTestInbox = async (mail: { to: string; subject: string; text: string; attachments?: { filename: string; path: string }[] }): Promise<void> => {
+export const sendFromTestInbox = async (mail: { to: string; subject: string; text: string; html?: string; attachments?: { filename: string; path: string }[] }): Promise<void> => {
   const inbox = settings();
   if (!inbox) {
     throw new Error('TEST_INBOX_NOT_SET: TEST_INBOX_ADDRESS and TEST_INBOX_APP_PASSWORD are missing from .env.');
@@ -38,14 +38,14 @@ export const sendFromTestInbox = async (mail: { to: string; subject: string; tex
   const transport = nodemailer.createTransport({ host: inbox.smtpHost, port: 465, secure: true, auth: { user: inbox.address, pass: inbox.password } });
   try {
     // Like a mail client: the text in a plain part and an HTML part (a plain-only message showed no body in the portal, 2026-11-17)
-    const html = `<div dir="rtl">${mail.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</div>`;
+    const html = mail.html ?? `<div dir="rtl">${mail.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</div>`;
     await transport.sendMail({ from: inbox.address, to: mail.to, subject: mail.subject, text: mail.text, html, attachments: mail.attachments });
   } finally {
     transport.close();
   }
 };
 
-export type ReceivedMail = { subject: string; from: string; to: string; text: string; attachments: string[]; folder: string };
+export type ReceivedMail = { subject: string; from: string; to: string; text: string; html: string; attachments: string[]; files: { name: string; size: number }[]; folder: string };
 
 /**
  * Waits for an e-mail in the test inbox (its Inbox or Spam) whose subject matches, received after `since`. Returns it,
@@ -85,7 +85,9 @@ export const waitForTestInboxMail = async (subject: RegExp | string, { since, ti
               from: parsed.from?.text ?? '',
               to: Array.isArray(parsed.to) ? parsed.to.map((to) => to.text).join(', ') : (parsed.to?.text ?? ''),
               text: parsed.text ?? '',
+              html: typeof parsed.html === 'string' ? parsed.html : '',
               attachments: parsed.attachments.map((attachment) => attachment.filename ?? ''),
+              files: parsed.attachments.map((attachment) => ({ name: attachment.filename ?? '', size: attachment.size })),
               folder,
             };
           }

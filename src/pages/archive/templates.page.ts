@@ -3,28 +3,48 @@ import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
 import { acmTimeouts } from '../../config/timeouts';
 
-/** An index field as the sheet writes it: type 'نص', 'رقم', 'تاريخ', 'قائمة' (with its options) or 'نعم/لا'. */
+/**
+ * An index field as the sheet writes it: type 'نص', 'رقم', 'رقم عشري', 'تاريخ', 'قائمة' (with its options) or 'نعم/لا',
+ * and the field's own settings when the sheet gives them: 'أقصى طول' (maxLength), 'نوع المدخلات' (mask), 'شكل البيانات'
+ * (format - offered for 'حروف فقط' only), 'جدول القيم' (lookup, a list taking its values from a code table) and 'أقصى
+ * قيمة' (maxValue, numbers).
+ */
 export type IndexField = {
   name: string;
-  type: 'نص' | 'رقم' | 'تاريخ' | 'قائمة' | 'نعم/لا';
+  type: 'نص' | 'رقم' | 'رقم عشري' | 'تاريخ' | 'قائمة' | 'نعم/لا';
   mandatory: boolean;
   options?: readonly string[];
+  maxLength?: number;
+  mask?: string;
+  format?: string;
+  lookup?: string;
+  maxValue?: number;
 };
 
 /** The portal's data type for a sheet type: 'قائمة' and 'نعم/لا' are 'كود (قائمة)' lists, 'رقم' a whole number. */
-const portalType: Record<IndexField['type'], string> = { نص: 'نص', رقم: 'رقم صحيح', تاريخ: 'تاريخ', قائمة: 'كود (قائمة)', 'نعم/لا': 'كود (قائمة)' };
+export const portalType: Record<IndexField['type'], string> = { نص: 'نص', رقم: 'رقم صحيح', 'رقم عشري': 'رقم عشري', تاريخ: 'تاريخ', قائمة: 'كود (قائمة)', 'نعم/لا': 'كود (قائمة)' };
 
 /**
- * 'القوالب' (/secretary/templates), as seen on the live portal (2026-11-16).
+ * 'القوالب' (/secretary/templates), as seen on the live portal (2026-11-16, field settings 2026-12-07).
  *
  * List: 'قالب جديد' and one card (a button) per template: its name, description, its fields count ("3 حقول فهرسة",
  * "حقل فهرسة واحد", "لا حقول فهرسة") and folders count ("مجلدان", "لا مجلدات"). 'قالب جديد' opens a dialog
- * ('اسم القالب' #new-template-name, 'الوصف' #new-template-description, 'إنشاء') and then the template's page.
+ * ('اسم القالب' #new-template-name, 'الوصف' #new-template-description - both required since December 2026: "الوصف إلزامي" -,
+ * 'إنشاء') and then the template's page. 'تعديل القالب' opens the same dialog (#edit-template-name, #edit-template-description, 'حفظ').
  *
  * A template's page (/secretary/templates/<id>): 'رجوع', 'إضافة حقل', 'حفظ القالب' (enabled once changed), 'تعديل
  * القالب', 'حذف القالب'. Field N: 'التسمية' #f-N-label, 'النوع' #f-N-type (نص, كود (قائمة), تاريخ, رقم صحيح, رقم
- * عشري), 'أقصى طول' #f-N-maxlen, a list's options ('إضافة خيار'; option K: #f-N-optK-value, -ar, -en), 'إلزامي'
- * (checkbox). Folders are linked to a template from 'الأرشيف' > 'إدارة المجلد' (see ArchivePage.linkTemplate).
+ * عشري), 'إلزامي' (checkbox), and by type:
+ *  - نص: 'أقصى طول' #f-N-maxlen, 'نوع المدخلات' #f-N-mask (بدون قناع, أرقام فقط, حروف فقط, أرقام وحروف) and, for 'حروف فقط'
+ *    only, 'شكل البيانات' #f-N-format (محتوى نصي, رقم هاتف, بريد إلكتروني);
+ *  - كود (قائمة): 'جدول القيم' #f-N-lookup ('بدون جدول قيم' or a code table: الأقسام, الأولوية, نوع الجهة, نوع الوثيقة) and,
+ *    without a table, 'خيارات القائمة' ('إضافة خيار'; option K: 'القيمة' #f-N-optK-value, 'التسمية بالعربية' -ar,
+ *    'بالإنجليزية' -en, 'حذف الخيار'; an option without its two names is refused: "يجب إدخال البيانات.");
+ *  - تاريخ: 'أقصى طول'; رقم صحيح / رقم عشري: 'أقصى طول' and 'أقصى قيمة' #f-N-maxval.
+ * 'معاينة' shows the form as it will be filled: each field with its hints ("بحد أقصى 20 حرفًا · المتوقع: حروف", "بحد أقصى
+ * 500", "اكتب التاريخ بترتيب يوم ثم شهر ثم سنة، مثل ٢٥/١٢/٢٠٢٦."), '*' and 'مطلوب' on a required one, 'اختر قيمة' on a
+ * list. The N of a saved template's ids is its own: read it from the field's 'التسمية' (fieldPart).
+ * Folders are linked to a template from 'الأرشيف' > 'إدارة المجلد' (see ArchivePage.linkTemplate).
  */
 export class TemplatesPage extends BasePage {
   constructor(page: Page) {
@@ -50,9 +70,8 @@ export class TemplatesPage extends BasePage {
   async createTemplate(template: { name: string; description?: string; fields: readonly IndexField[] }): Promise<void> {
     await this.newTemplateButton.click();
     await this.dialog.locator('#new-template-name').fill(template.name);
-    if (template.description) {
-      await this.dialog.locator('#new-template-description').fill(template.description);
-    }
+    // 'الوصف' is required: the name stands in when the sheet gives none
+    await this.dialog.locator('#new-template-description').fill(template.description ?? template.name);
     await Promise.all([
       this.page.waitForResponse((answer) => /\/api\/acm\/templates$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST'),
       this.dialog.getByRole('button', { name: 'إنشاء', exact: true }).click(),
@@ -86,6 +105,21 @@ export class TemplatesPage extends BasePage {
     await id('type').click();
     await this.page.getByRole('option', { name: portalType[field.type], exact: true }).click();
     await expect(id('type')).toHaveText(portalType[field.type]);
+    if (field.mask) {
+      await this.choose(id('mask'), field.mask);
+    }
+    if (field.format) {
+      await this.choose(id('format'), field.format);
+    }
+    if (field.lookup) {
+      await this.choose(id('lookup'), field.lookup);
+    }
+    if (field.maxLength !== undefined) {
+      await id('maxlen').fill(String(field.maxLength));
+    }
+    if (field.maxValue !== undefined) {
+      await id('maxval').fill(String(field.maxValue));
+    }
     const options = field.type === 'نعم/لا' ? ['نعم', 'لا'] : [...(field.options ?? [])];
     for (const [order, value] of options.entries()) {
       await this.page.getByRole('button', { name: 'إضافة خيار', exact: true }).last().click();
@@ -106,6 +140,66 @@ export class TemplatesPage extends BasePage {
    */
   fieldLabels(): Locator {
     return this.page.locator('main input[id$="-label"]');
+  }
+
+  /** A picker of a field (its 'النوع', 'نوع المدخلات', 'شكل البيانات', 'جدول القيم'): opens it and picks a choice. */
+  async choose(picker: Locator, choice: string): Promise<void> {
+    await picker.click();
+    await this.page.getByRole('option', { name: choice, exact: true }).click();
+    await expect(picker).toHaveText(choice);
+  }
+
+  /** The choices a field's picker offers (opened, read, closed). */
+  async choicesOf(picker: Locator): Promise<string[]> {
+    await picker.click();
+    const options = this.page.getByRole('option');
+    await expect(options.first()).toBeVisible();
+    const texts = (await options.allInnerTexts()).map((text) => text.trim());
+    await this.page.keyboard.press('Escape');
+    await expect(options).toHaveCount(0);
+    return texts;
+  }
+
+  /**
+   * A setting of the field at a position (0 = first), by the end of its id: 'label', 'type', 'maxlen', 'mask', 'format',
+   * 'lookup', 'maxval', 'opt0-ar' ... (a saved template numbers its fields its own way: the prefix is read from the field).
+   */
+  async fieldPart(position: number, part: string): Promise<Locator> {
+    const prefix = ((await this.fieldLabels().nth(position).getAttribute('id')) ?? '').replace(/-label$/, '');
+    return this.page.locator(`#${prefix}-${part}`);
+  }
+
+  /** 'معاينة' (the form as it will be filled): the card around its heading (the nearest one holding a form control). */
+  readonly preview = this.page
+    .getByRole('heading', { name: 'معاينة', exact: true })
+    .locator('xpath=ancestor::*[.//input or .//button[@role="combobox"] or .//*[@role="combobox"]][1]');
+
+  /** The text of 'معاينة', one line per piece. */
+  async previewText(): Promise<string> {
+    await expect(this.preview, "'معاينة' on the template's page").toBeVisible();
+    return (await this.preview.innerText()).replace(/^\s*معاينة/, '').replace(/\n+/g, '\n').trim();
+  }
+
+  /** A button of the field at a position (0 = first): 'تحريك لأعلى', 'تحريك لأسفل', 'حذف الحقل'. */
+  fieldButton(position: number, name: 'تحريك لأعلى' | 'تحريك لأسفل' | 'حذف الحقل'): Locator {
+    return this.page.locator('main li').filter({ has: this.page.locator('input[id$="-label"]') }).nth(position).getByRole('button', { name, exact: true });
+  }
+
+  /** A count a template's card shows: 'فهرسة' ("10 حقول فهرسة", "حقل فهرسة واحد") or 'مجلد' ("3 مجلدات", "مجلدان"). */
+  cardCount(name: string, of: 'فهرسة' | 'مجلد'): Locator {
+    return this.templateCard(name).getByText(new RegExp(of)).last();
+  }
+
+  /** 'تعديل القالب' of the open template: a new name and description, then 'حفظ'. */
+  async editDetails(name: string, description: string): Promise<void> {
+    await this.page.getByRole('button', { name: 'تعديل القالب', exact: true }).click();
+    await this.dialog.locator('#edit-template-name').fill(name);
+    await this.dialog.locator('#edit-template-description').fill(description);
+    await Promise.all([
+      this.page.waitForResponse((answer) => /\/api\/acm\/templates\/\d+$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'PUT'),
+      this.dialog.getByRole('button', { name: 'حفظ', exact: true }).click(),
+    ]);
+    await expect(this.dialog).toBeHidden();
   }
 
   /** The 'النوع' pickers of the template's fields, in their order. */

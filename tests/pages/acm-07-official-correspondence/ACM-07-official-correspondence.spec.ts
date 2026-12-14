@@ -3,7 +3,10 @@ import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
 import { autoEmail, autoName } from '../../../src/domain/acm-names';
-import { createClub, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
+import { AcmApi } from '../../../src/api/acm-api';
+import { credentialsOf } from '../../../src/config/auth-state';
+import type { CorrespondenceFormPage } from '../../../src/pages/register/correspondence-form.page';
+import { createClub, createFootballAssociation, credentialsOfPerson, useKeptPlainFolder } from '../../../src/fixtures/club';
 import { expectReceived } from '../../../src/fixtures/visibility';
 import { MEGABYTE, writeTestFile } from '../../../src/utils/core/test-files';
 import { directions, documentTypes, referencePattern, subjects } from '../../../test-data/acm/acm.data';
@@ -19,7 +22,38 @@ import { directions, documentTypes, referencePattern, subjects } from '../../../
 // removed).
 //========================================================================================
 
+type LetterFixtures = { signIn: (who: 'ADMIN') => Promise<void>; runId: string; adminApi: AcmApi; cleanup: (step: () => Promise<unknown>) => void; correspondenceForm: CorrespondenceFormPage };
+
+/**
+ * v12 TC176-TC182: the register form filled for an outgoing letter to the case's football association, with a first
+ * plain line in 'النص'; the case then writes its formatted lines.
+ */
+const startFormattedLetter = async ({ signIn, runId, adminApi, cleanup, correspondenceForm }: LetterFixtures): Promise<void> => {
+  // 'موجه إلى' of an outgoing letter offers external entities: the football association of the case
+  const efa = await createData('create the football association', () => createFootballAssociation(adminApi, runId, cleanup));
+  cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+  await signIn('ADMIN');
+  await correspondenceForm.open();
+  await correspondenceForm.fillRegister({ direction: directions.outgoing.label, type: documentTypes.letter.label, correspondent: efa.name, subject: autoName(runId, 'خطاب نادي الحوار بنص منسق'), body: 'نادي الحوار الرياضي' });
+};
+
+const sendLetter = async (correspondenceForm: CorrespondenceFormPage): Promise<number> => {
+  const sent = await correspondenceForm.send();
+  expect(sent.status, `the letter should be sent: ${sent.error ?? ''}`).toBe(200);
+  return sent.documentId as number;
+};
+
 test.describe('ACM-07 Official Correspondence', () => {
+
+  // The register form archives into keptArchive.plainFolder: make sure it is there and linked to its optional template
+  test.beforeAll(async () => {
+    const api = await AcmApi.as(credentialsOf('ADMIN'));
+    try {
+      await useKeptPlainFolder(api);
+    } finally {
+      await api.dispose();
+    }
+  });
 
   test(...scenario('ACM-07-01', `
     @Priority=1
@@ -102,15 +136,18 @@ test.describe('ACM-07 Official Correspondence', () => {
     Then 'حقل مطلوب' is displayed under each mandatory field
     And the record is not saved
     #Arabic: التحقق من ظهور رسائل الحقول الإلزامية عند الإرسال بدون بيانات
-  `), async ({ signIn, correspondenceForm }) => {
+  `), async ({ page, signIn, correspondenceForm }) => {
     await given(async () => {
       await signIn('ADMIN');
       await correspondenceForm.open();
     });
     const sent = await when(() => correspondenceForm.sendExpectingValidation());
     await then(async () => {
-      // One message under each of the 4 mandatory fields
-      await expect(correspondenceForm.requiredMessages).toHaveCount(4);
+      // Since December 2026 'تاريخ المراسلة' is filled with today (and the time) when the form opens, so it has no message;
+      // 'موجه إلى', 'الموضوع' and 'النص' show 'هذا الحقل مطلوب.', and the new mandatory 'المجلد' shows its own message
+      await expect(page.locator('main').getByRole('textbox', { name: /^تاريخ المراسلة/ }), "'تاريخ المراسلة' is filled with today").not.toHaveValue('');
+      await expect(correspondenceForm.requiredMessages, "'هذا الحقل مطلوب.' under 'موجه إلى', 'الموضوع' and 'النص'").toHaveCount(3);
+      await expect(page.locator('main').getByText('اختر مجلدًا قبل التسجيل.', { exact: true }), "the message of 'المجلد'").toBeVisible();
       expect(sent, 'nothing should be sent to the server').toBe(false);
       await expect(correspondenceForm.subject, 'the form stays open').toBeVisible();
     });
@@ -193,10 +230,10 @@ test.describe('ACM-07 Official Correspondence', () => {
     const subject = autoName(runId, 'مراسلة بمرفقات');
     const folder = testInfo.outputPath('attachments');
     const files = [
-      writeTestFile(folder, `auto-test-${runId}-خطاب`, 'pdf', 200 * 1024),
-      writeTestFile(folder, `auto-test-${runId}-صورة`, 'png', 300 * 1024),
-      writeTestFile(folder, `auto-test-${runId}-جدول`, 'xlsx', 100 * 1024),
-      writeTestFile(folder, `auto-test-${runId}-مستند`, 'docx', 5 * MEGABYTE),
+      writeTestFile(folder, `ملف ${runId} - خطاب`, 'pdf', 200 * 1024),
+      writeTestFile(folder, `ملف ${runId} - صورة`, 'png', 300 * 1024),
+      writeTestFile(folder, `ملف ${runId} - جدول`, 'xlsx', 100 * 1024),
+      writeTestFile(folder, `ملف ${runId} - مستند`, 'docx', 5 * MEGABYTE),
     ];
     const names = files.map((file) => file.split(/[\\/]/).pop() as string);
     await given(async () => {
@@ -239,8 +276,8 @@ test.describe('ACM-07 Official Correspondence', () => {
     #Arabic: التحقق من رفض المرفقات الأكبر من 25 ميجابايت أو غير المدعومة
   `), async ({ page, signIn, runId, correspondenceForm }, testInfo) => {
     const folder = testInfo.outputPath('attachments');
-    const tooLarge = writeTestFile(folder, `auto-test-${runId}-كبير`, 'pdf', 26 * MEGABYTE);
-    const unsupported = testInfo.outputPath(`auto-test-${runId}-برنامج.exe`);
+    const tooLarge = writeTestFile(folder, `ملف ${runId} - كبير`, 'pdf', 26 * MEGABYTE);
+    const unsupported = testInfo.outputPath(`ملف ${runId} - برنامج.exe`);
     writeFileSync(unsupported, Buffer.from('MZ auto-test executable'));
     await given(async () => {
       await signIn('ADMIN');
@@ -491,5 +528,208 @@ test.describe('ACM-07 Official Correspondence', () => {
       await expect(correspondenceForm.newEntityDialog, 'the dialog closes').toBeHidden();
       await expect(adminApi.recipientId(zamalek), "no entity is added to 'الجهات'").rejects.toThrow(/RECIPIENT_NOT_FOUND/);
     });
+  });
+
+  test(...scenario('ACM-07-14', `
+    @Priority=2
+    Scenario: Verify that bold, italic, underline and strikethrough in the body are kept
+    Given the admin is on 'الصادر و الوارد' > 'إنشاء' with 'صادر' and 'خطاب'
+    When the admin writes four words in 'النص' and makes them 'عريض', 'مائل', 'تسطير' and 'يتوسطه خط', one each
+    And clicks 'إرسال'
+    Then the record's details show each word with its style
+    #Arabic: التحقق من حفظ الخط العريض والمائل والتسطير والشطب في نص المراسلة
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const words = { bold: 'عبارة عريضة', italic: 'عبارة مائلة', underline: 'عبارة مسطرة', strike: 'عبارة مشطوبة' };
+    await given(() => startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm }));
+    const documentId = await when(async () => {
+      await correspondenceForm.writeLine(words.bold, () => correspondenceForm.editorButton('عريض').click());
+      await correspondenceForm.writeLine(words.italic, () => correspondenceForm.editorButton('مائل').click());
+      await correspondenceForm.writeLine(words.underline, () => correspondenceForm.editorButton('تسطير').click());
+      await correspondenceForm.writeLine(words.strike, () => correspondenceForm.editorButton('يتوسطه خط').click());
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      expect.soft((await registerPage.styleOf(words.bold)).bold, `'${words.bold}' should be bold`).toBe(true);
+      expect.soft((await registerPage.styleOf(words.italic)).italic, `'${words.italic}' should be italic`).toBe(true);
+      expect.soft((await registerPage.styleOf(words.underline)).underline, `'${words.underline}' should be underlined`).toBe(true);
+      expect.soft((await registerPage.styleOf(words.strike)).strike, `'${words.strike}' should be struck through`).toBe(true);
+    });
+  });
+
+  test(...scenario('ACM-07-15', `
+    @Priority=2
+    Scenario: Verify that every font of 'الخط' is applied to the body and kept
+    Given the admin is on 'الصادر و الوارد' > 'إنشاء' with 'صادر' and 'خطاب'
+    When the admin writes one line per font in 'النص' and gives each line its font: Tahoma, Arial, Segoe UI, Verdana, Times New Roman, Georgia and Courier New
+    And clicks 'إرسال'
+    Then the record's details show each line in its font
+    #Arabic: التحقق من تطبيق وحفظ كل خطوط النص
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const fonts = ['Tahoma', 'Arial', 'Segoe UI', 'Verdana', 'Times New Roman', 'Georgia', 'Courier New'];
+    const lineOf = (font: string): string => `سطر بخط ${font}`;
+    await given(() => startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm }));
+    const documentId = await when(async () => {
+      for (const font of fonts) {
+        await correspondenceForm.writeLine(lineOf(font), () => correspondenceForm.chooseFont(font));
+      }
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      for (const font of fonts) {
+        expect.soft((await registerPage.styleOf(lineOf(font))).font, `'${lineOf(font)}' should be in ${font}`).toContain(font);
+      }
+    });
+  });
+
+  test(...scenario('ACM-07-16', `
+    @Priority=2
+    Scenario: Verify that every size of 'الحجم' is applied to the body and kept
+    Given the admin is on 'الصادر و الوارد' > 'إنشاء' with 'صادر' and 'خطاب'
+    When the admin writes one line per size in 'النص' and gives each line its size: 10, 13, 16, 18, 24, 32 and 48
+    And clicks 'إرسال'
+    Then the record's details show each line in its size
+    #Arabic: التحقق من تطبيق وحفظ كل أحجام النص
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const sizes = [10, 13, 16, 18, 24, 32, 48];
+    const lineOf = (size: number): string => `سطر بحجم ${size}`;
+    await given(() => startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm }));
+    const documentId = await when(async () => {
+      for (const size of sizes) {
+        await correspondenceForm.writeLine(lineOf(size), () => correspondenceForm.chooseSize(size));
+      }
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      for (const size of sizes) {
+        expect.soft((await registerPage.styleOf(lineOf(size))).size, `'${lineOf(size)}' should be in size ${size}`).toBe(`${size}px`);
+      }
+    });
+  });
+
+  test(...scenario('ACM-07-17', `
+    @Priority=3
+    Scenario: Verify that the text colours and highlight colours of the body are kept
+    Given the admin is on 'الصادر و الوارد' > 'إنشاء' with 'صادر' and 'خطاب'
+    When the admin gives one word the red text colour and another the yellow highlight
+    And clicks 'إرسال'
+    Then the record's details show the first word in red and the second on yellow
+    #Arabic: التحقق من حفظ ألوان النص والتظليل
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const red = 'عبارة باللون الأحمر';
+    const highlighted = 'عبارة مظللة بالأصفر';
+    await given(() => startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm }));
+    const documentId = await when(async () => {
+      await correspondenceForm.writeLine(red, () => correspondenceForm.editorButton('اللون #dc2626').click());
+      await correspondenceForm.writeLine(highlighted, () => correspondenceForm.editorButton('اللون #fef08a').click());
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      expect.soft((await registerPage.styleOf(red)).color, `'${red}' should be red (#dc2626)`).toBe('rgb(220, 38, 38)');
+      expect.soft((await registerPage.styleOf(highlighted)).background, `'${highlighted}' should be on yellow (#fef08a)`).toBe('rgb(254, 240, 138)');
+    });
+  });
+
+  test(...scenario('ACM-07-18', `
+    @Priority=3
+    Scenario: Verify that lists and alignment of the body are kept
+    Given the admin is on 'الصادر و الوارد' > 'إنشاء' with 'صادر' and 'خطاب'
+    When the admin writes a 'قائمة نقطية' of two items, a 'قائمة مرقّمة' of two items, and three lines aligned with 'محاذاة لليمين', 'توسيط' and 'محاذاة لليسار'
+    And clicks 'إرسال'
+    Then the record's details show both lists and each line with its alignment
+    #Arabic: التحقق من حفظ القوائم ومحاذاة الأسطر في نص المراسلة
+  `), async ({ page, signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const aligned = { right: 'سطر محاذى لليمين', center: 'سطر في المنتصف', left: 'سطر محاذى لليسار' };
+    const bullets = ['بند نقطي أول', 'بند نقطي ثان'];
+    const numbered = ['بند مرقم أول', 'بند مرقم ثان'];
+    await given(() => startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm }));
+    const documentId = await when(async () => {
+      await correspondenceForm.writeLine(aligned.right, () => correspondenceForm.editorButton('محاذاة لليمين').click());
+      await correspondenceForm.writeLine(aligned.center, () => correspondenceForm.editorButton('توسيط').click());
+      await correspondenceForm.writeLine(aligned.left, () => correspondenceForm.editorButton('محاذاة لليسار').click());
+      await correspondenceForm.writeLine(bullets[0], () => correspondenceForm.editorButton('قائمة نقطية').click());
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(bullets[1]);
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(numbered[0]);
+      await correspondenceForm.editorButton('قائمة مرقّمة').click();
+      await correspondenceForm.body.focus();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(numbered[1]);
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      expect.soft((await registerPage.styleOf(aligned.right)).align, `'${aligned.right}' should be aligned right`).toMatch(/^(right|start)$/);
+      expect.soft((await registerPage.styleOf(aligned.center)).align, `'${aligned.center}' should be centred`).toBe('center');
+      expect.soft((await registerPage.styleOf(aligned.left)).align, `'${aligned.left}' should be aligned left`).toMatch(/^(left|end)$/);
+      for (const item of bullets) {
+        expect.soft((await registerPage.styleOf(item)).list, `'${item}' should be in a bulleted list`).toBe('ul');
+      }
+      for (const item of numbered) {
+        expect.soft((await registerPage.styleOf(item)).list, `'${item}' should be in a numbered list`).toBe('ol');
+      }
+    });
+  });
+
+  test(...scenario('ACM-07-19', `
+    @Priority=3
+    Scenario: Verify that 'مسح التنسيق' removes the formatting of the selected text
+    Given the admin wrote a word in 'النص' made bold, red, in 'Georgia' and size 32
+    When the admin selects it and clicks 'مسح التنسيق', then clicks 'إرسال'
+    Then the record's details show the word as plain text
+    #Arabic: التحقق من أن مسح التنسيق يزيل تنسيق النص المحدد
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+    const word = 'عبارة بلا تنسيق';
+    await given(async () => {
+      await startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm });
+      await correspondenceForm.writeLine(word, async () => {
+        await correspondenceForm.editorButton('عريض').click();
+        await correspondenceForm.editorButton('اللون #dc2626').click();
+        await correspondenceForm.chooseFont('Georgia');
+        await correspondenceForm.chooseSize(32);
+      });
+    });
+    const documentId = await when(async () => {
+      await correspondenceForm.selectLine(word);
+      await correspondenceForm.editorButton('مسح التنسيق').click();
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Outbox', documentId);
+      const style = await registerPage.styleOf(word);
+      expect.soft(style.bold, `'${word}' should no longer be bold`).toBe(false);
+      expect.soft(style.color, `'${word}' should no longer be red`).not.toBe('rgb(220, 38, 38)');
+      expect.soft(style.font, `'${word}' should no longer be in Georgia`).not.toContain('Georgia');
+      expect.soft(style.size, `'${word}' should no longer be in size 32`).not.toBe('32px');
+    });
+  });
+
+  test(...scenario('ACM-07-20', `
+    @Priority=3
+    Scenario: Verify 'تراجع' and 'إعادة' in the body editor
+    Given the admin made a word bold in 'النص'
+    When the admin clicks 'تراجع'
+    Then the word is no longer bold
+    When the admin clicks 'إعادة'
+    Then the word is bold again
+    #Arabic: التحقق من التراجع والإعادة في محرر النص
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm }) => {
+    const word = 'عبارة للتراجع';
+    const boldWord = correspondenceForm.body.locator('strong, b, [style*="bold"]').filter({ hasText: word });
+    await given(async () => {
+      await startFormattedLetter({ signIn, runId, adminApi, cleanup, correspondenceForm });
+      await correspondenceForm.writeLine(word, () => correspondenceForm.editorButton('عريض').click());
+      await expect(boldWord, `'${word}' is bold`).toHaveCount(1);
+    });
+    await when(() => correspondenceForm.editorButton('تراجع').click());
+    await then(() => expect(boldWord, `after 'تراجع' '${word}' should no longer be bold`).toHaveCount(0));
+    await when(() => correspondenceForm.editorButton('إعادة').click());
+    await then(() => expect(boldWord, `after 'إعادة' '${word}' should be bold again`).toHaveCount(1));
   });
 });

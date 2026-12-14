@@ -53,6 +53,21 @@ export const expectDoesNotSee = async (user: OtherUser, documentId: number, subj
 };
 
 /**
+ * The record did not reach the user as mail: it is not in their 'البريد الداخلي' and 'البحث في كل السجلات' does not find
+ * it. The register ('المخاطبات الرسمية') is not checked: a user allowed to open it sees every record in each of its
+ * folders, whoever it is directed to (team rule, 2026-12-13; seen live the same day: 'الكل', 'السجل', 'الوارد' and the
+ * record's address for every club user with the role 'مشغل').
+ */
+export const expectNotReceived = async (user: OtherUser, subject: string, who: string): Promise<void> => {
+  await user.mailboxPage.open();
+  await user.mailboxPage.search(subject);
+  await expect(user.mailboxPage.row(subject), `'${subject}' should not be in ${who}'s internal mail`).toHaveCount(0);
+  const results = await user.appShell.searchEverything(subject);
+  await expect(results, `'${subject}' should not be found by ${who}'s search`).toHaveCount(0);
+  await user.page.keyboard.press('Escape');
+};
+
+/**
  * The admin sees every mail (business rule confirmed by the reviewer, 2026-11-17: "the admin will be able to view all
  * mails") - in the register's 'الكل'. At least one row: the same record may be listed twice (see ACM-08-16).
  */
@@ -60,4 +75,15 @@ export const expectAdminSees = async (admin: OtherUser, subject: string): Promis
   await admin.registerPage.openFolder('All');
   await admin.registerPage.search(subject);
   await expect(admin.registerPage.row(subject).first(), `'${subject}' should be visible to the admin (who views all mails)`).toBeVisible();
+};
+
+/**
+ * The admin sees the record in the register's 'الكل' (expectAdminSees) but did not receive it: a record neither sent by
+ * nor directed to the admin is not in the admin's 'البريد الداخلي' (team, 2026-12-13).
+ */
+export const expectAdminSeesNotReceived = async (admin: OtherUser, subject: string): Promise<void> => {
+  await expectAdminSees(admin, subject);
+  await admin.mailboxPage.open();
+  await admin.mailboxPage.search(subject);
+  await expect(admin.mailboxPage.row(subject), `'${subject}' should not be in the admin's internal mail (neither sender nor recipient)`).toHaveCount(0);
 };

@@ -55,11 +55,14 @@ Everything the AI agent and the team need is in this project's files.
    - **Club seed data (real, kept):** the Al-Hawar club ('نادى الحوار' / Al-Hawar Club) uses the portal, so its
      departments, persons, users and external entities are real names under the existing 'نادى الحوار' entity. They
      are made once, found by name on later runs and never deleted by a test (team decision, 2026-11-17).
-   - **Kept archive:** ACM-08 archives into one kept folder set and template (`auto-test-kept-…`, see
-     `keptArchive` in `test-data/acm/acm.data.ts`). The server never deletes a folder that has held an archived
+   - **Kept archive:** ACM-08 archives into one kept folder set and template (Arabic names ending ' (دائم)', see
+     `keptArchive` / `keptName` in `test-data/acm/acm.data.ts`). The server never deletes a folder that has held an archived
      document, so a per-run set would stay behind every time.
-   - **A run's own records** (correspondence, tasks, messages, one-off entities a case invents): prefix them
-     `auto-test-<runId>-` and remove them after the case (the `cleanup` fixture).
+   - **A case's own records** (correspondence, tasks, messages, entities, folders a case invents): real Arabic names of
+     Hawar Sports Club ('نادي الحوار الرياضي') followed by the case number - `autoName(runId, 'إدارة الكرة')` gives
+     'إدارة الكرة /17'; only user names and e-mails are Latin (`hawar-<key>-17`). The number grows by one per case
+     (runtime/acm-run-number.txt on each computer), so no name repeats. Remove them after the case (the `cleanup`
+     fixture); clean-ups match ' /<number>' exactly (`isOfRun`), never a plain "contains" (team decision, 2026-12-07).
 3. **Dashboard:** the portal's dashboard ('اللوحة الرئيسية') is hidden. Cases that go through it are marked not
    applicable (`tests/pages/<page>/not-applicable.json`) and are not run.
 4. **Verdicts & Reviews:** Reviewers submit verdicts (`tests/pages/*/review.json`) via the dashboard. Update tests to match confirmed application behavior.

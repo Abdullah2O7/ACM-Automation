@@ -4,7 +4,9 @@ import { signInTab } from './session';
 import { STOPPED_BY_USER, stopRequested } from '../utils/core/run-control';
 import { credentialsOf, type Credentials, type RoleName } from '../config/auth-state';
 import { AcmApi, completeFirstSignIn } from '../api/acm-api';
-import { autoEmail, autoName, autoPassword, autoUserName, newRunId } from '../domain/acm-names';
+import { autoEmail, autoName, autoPassword, autoUserName } from '../domain/acm-names';
+import { nextRunNumber } from '../utils/runtime/run-number';
+import { hawarStaff } from '../../test-data/acm/acm.data';
 import { roles } from '../../test-data/acm/acm.data';
 import { LoginPage } from '../pages/auth/login.page';
 import { AppShell } from '../pages/shell/app-shell.page';
@@ -27,7 +29,7 @@ import { RegisterPage } from '../pages/register/register.page';
 import { TasksPage } from '../pages/tasks/tasks.page';
 import { logger } from '../utils/logger/logger';
 
-/** A user a case creates for itself (entity, person and account, all `auto-test-`), removed after the case. */
+/** A user a case creates for itself (entity, person and account, named with the case's number), removed after the case. */
 export type DisposableUser = {
   appUserId: number;
   userName: string;
@@ -76,7 +78,7 @@ const openAs = async (browser: Browser, credentials: Credentials): Promise<Other
 };
 
 type AcmFixtures = {
-  /** Unique per case: every name the case creates carries it (auto-test-<runId>-...). */
+  /** Unique per case (1, 2, 3 ...): every name the case creates ends with it (' /<runId>', see acm-names.ts). */
   runId: string;
   /** Signs the tab in by token (no sign-in form), as a role of .env or as given credentials. */
   signIn: (who: RoleName | Credentials) => Promise<void>;
@@ -153,7 +155,7 @@ export const test = base.extend<AcmFixtures, AcmWorkerFixtures>({
     },
     { auto: true },
   ],
-  runId: async ({}, use) => use(newRunId()),
+  runId: async ({}, use) => use(String(nextRunNumber())),
   signIn: async ({ page }, use) =>
     use(async (who) => {
       // An .env account's token is kept between runs; a disposable user's is not
@@ -165,10 +167,11 @@ export const test = base.extend<AcmFixtures, AcmWorkerFixtures>({
     await use(async ({ role = 'operator', firstSignIn = true } = {}) => {
       sequence += 1;
       const label = `user${sequence}`;
+      const staff = hawarStaff[(sequence - 1) % hawarStaff.length];
       const record: (typeof created)[number] = {};
       created.push(record);
-      record.entityId = await adminApi.createEntity(autoName(runId, `${label}-entity`));
-      const fullName = autoName(runId, `${label}-person`);
+      record.entityId = await adminApi.createEntity(autoName(runId, sequence > hawarStaff.length ? `${staff.entity} ${sequence}` : staff.entity));
+      const fullName = autoName(runId, sequence > hawarStaff.length ? `${staff.person} ${sequence}` : staff.person);
       const email = autoEmail(runId, label);
       record.personId = await adminApi.createPerson(fullName, record.entityId, email);
       const user = await adminApi.createUser(record.personId, autoUserName(runId, label), fullName, email, await adminApi.roleTemplateId(roles[role].code, roles[role].name));

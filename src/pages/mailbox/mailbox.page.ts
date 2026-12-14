@@ -7,7 +7,7 @@ import { acmTimeouts } from '../../config/timeouts';
  * 'البريد الداخلي' (/correspondence/mailbox), as seen on the live portal (2026-11-16): search "ابحث بالموضوع…",
  * 'غير المقروءة فقط', date range #mailbox-date-from / #mailbox-date-to (يوم/شهر/سنة), 'رسالة جديدة'
  * (/correspondence/compose), and the list (مقروء / غير مقروء, من / إلى, subject, reference, date). Its folders
- * ('الرسائل الواردة', 'الرسائل الصادرة', 'المسودات', 'المحذوفات') are opened from the navigation or the search palette.
+ * ('الرسائل الواردة', 'الرسائل المرسلة' - 'الرسائل الصادرة' before December 2026 -, 'المسودات', 'المحذوفات') are opened from the navigation or the search palette.
  */
 export class MailboxPage extends BasePage {
   constructor(page: Page) {

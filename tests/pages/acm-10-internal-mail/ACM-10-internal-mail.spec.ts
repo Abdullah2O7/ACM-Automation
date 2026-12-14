@@ -1,11 +1,13 @@
 import { expect, test, type OtherUser } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
-import { autoName } from '../../../src/domain/acm-names';
+import { autoName, runMarker } from '../../../src/domain/acm-names';
 import { credentialsOf } from '../../../src/config/auth-state';
 import { createClub, credentialsOfPerson } from '../../../src/fixtures/club';
-import { expectDoesNotSee, expectSeesInMailbox, expectAdminSees } from '../../../src/fixtures/visibility';
+import { expectDoesNotSee, expectSeesInMailbox } from '../../../src/fixtures/visibility';
 import { mailboxFolders, subjects } from '../../../test-data/acm/acm.data';
+import { writeTestFile } from '../../../src/utils/core/test-files';
+import path from 'node:path';
 
 //========================================================================
 // ACM-10 - Internal Mail
@@ -31,6 +33,48 @@ const sendMessage = async (sender: OtherUser, to: string[], subject: string): Pr
   const sent = await sender.correspondenceForm.send();
   expect(sent.status, `the message should be sent: ${sent.error ?? ''}`).toBe(200);
   return sent.documentId as number;
+};
+
+/** Writes and sends an internal message from the compose screen, with optional attachments. */
+const sendWithBody = async (sender: OtherUser, message: { to: string[]; subject: string; body: string; files?: string[] }): Promise<void> => {
+  await sender.correspondenceForm.openCompose();
+  await sender.correspondenceForm.fillMessage(message);
+  for (const file of message.files ?? []) {
+    await sender.correspondenceForm.attach(file);
+    await expect(sender.correspondenceForm.attachment(path.parse(file).name), 'the attachment is on the form').toBeVisible();
+  }
+  const sent = await sender.correspondenceForm.send();
+  expect(sent.status, `the message should be sent: ${sent.error ?? ''}`).toBe(200);
+};
+
+/**
+ * Opens a message of the user's 'الرسائل الواردة' and clicks one of its actions ('رد', 'رد على الجميع', 'إعادة إرسال').
+ * The answer opens as a new draft on the compose screen (/correspondence/compose/<id>), seen live 2026-12-14.
+ */
+const answerWith = async (user: OtherUser, subject: string, action: string): Promise<void> => {
+  await user.mailboxPage.open();
+  await user.appShell.goTo(section(mailboxFolders.inbox));
+  await user.mailboxPage.search(subject);
+  await user.mailboxPage.openMessage(subject);
+  await user.page.locator('main').getByRole('button', { name: action, exact: true }).first().click();
+  await expect(user.page).toHaveURL(/\/correspondence\/compose\/\d+/, { timeout: 30_000 });
+  await expect(user.correspondenceForm.subject).not.toHaveValue('', { timeout: 30_000 });
+};
+
+/** The message did not reach the user: it is not in their 'الرسائل الواردة'. */
+const expectNotReceived = async (user: OtherUser, subject: string, who: string): Promise<void> => {
+  await user.mailboxPage.open();
+  await user.appShell.goTo(section(mailboxFolders.inbox));
+  await user.mailboxPage.search(subject);
+  await expect(user.mailboxPage.row(subject), `'${subject}' should not reach ${who}`).toHaveCount(0);
+};
+
+/** The answer's form quotes the original message under it ('من : …', 'الموضوع : …' and its text). */
+const expectQuotes = async (user: OtherUser, sender: string, subject: string, body: string): Promise<void> => {
+  const form = user.page.locator('main');
+  await expect(form, 'the original sender is quoted').toContainText(`من : ${sender}`);
+  await expect(form, 'the original subject is quoted').toContainText(`الموضوع : ${subject}`);
+  await expect(form, 'the original text is quoted').toContainText(body);
 };
 
 test.describe('ACM-10 Internal Mail', () => {
@@ -64,8 +108,9 @@ test.describe('ACM-10 Internal Mail', () => {
     });
     for (const name of ['عمرو فتحي', 'محمد عادل', 'admin']) {
       const other = await when(() => asAnotherUser(name === 'admin' ? credentialsOf('ADMIN') : credentialsOfPerson(club.person(name))));
-      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not see it
-      await then(() => (name === 'admin' ? expectAdminSees(other, subject) : expectDoesNotSee(other, documentId, subject, name)));
+      // Private internal mail: the admin is not its sender or a recipient (to, cc, bcc), so like everyone else the admin
+      // must not see it (the person's decision, 2026-12-14). The register's 'الكل' rule for the admin is for official records
+      await then(() => expectDoesNotSee(other, documentId, subject, name));
     }
     test.info().annotations.push({ type: 'note', description: "'التقارير' are not searched here: the registers report official correspondence, not internal mail." });
   });
@@ -145,7 +190,7 @@ test.describe('ACM-10 Internal Mail', () => {
     };
     const expectListed = (expected: string[], message: string): Promise<void> => expect.poll(listed, { message }).toEqual([...expected].sort());
 
-    await when(() => user.mailboxPage.search(runId));
+    await when(() => user.mailboxPage.search(runMarker(runId)));
     await then(() => expectListed([read, unread], 'both messages by the run id'));
 
     await when(() => user.mailboxPage.toggleUnreadOnly());
@@ -238,8 +283,146 @@ test.describe('ACM-10 Internal Mail', () => {
     });
     for (const name of ['محمد عادل', 'منى سعيد', 'هشام رضا', 'admin']) {
       const other = await when(() => asAnotherUser(name === 'admin' ? credentialsOf('ADMIN') : credentialsOfPerson(club.person(name))));
-      // The admin views all mails (business rule, reviewer 2026-11-17); the others must not see it
-      await then(() => (name === 'admin' ? expectAdminSees(other, subject) : expectDoesNotSee(other, documentId, subject, name)));
+      // Private internal mail: the admin is not its sender or a recipient (to, cc, bcc), so like everyone else the admin
+      // must not see it (the person's decision, 2026-12-14). The register's 'الكل' rule for the admin is for official records
+      await then(() => expectDoesNotSee(other, documentId, subject, name));
     }
+  });
+
+  test(...scenario('ACM-10-07', `
+    @Priority=1
+    Scenario: Verify that the recipient can reply to an internal message
+    Given 'كريم حسن' sends the internal message 'ترتيبات مباراة الكأس' to 'هشام رضا' and 'عمرو فتحي'
+    When 'هشام رضا' opens it from 'الرسائل الواردة' and clicks 'رد'
+    Then the reply is addressed to 'كريم حسن' only, its subject is 'رد : ترتيبات مباراة الكأس' and it quotes the original message
+    When 'هشام رضا' writes his answer and sends it
+    Then the reply is in 'كريم حسن' 'الرسائل الواردة' and in 'هشام رضا' 'الرسائل الصادرة'
+    And it does not reach 'عمرو فتحي'
+    #Arabic: التحقق من الرد على رسالة داخلية ووصول الرد للمرسل فقط
+  `), async ({ runId, adminApi, cleanup, asAnotherUser }) => {
+    const subject = autoName(runId, 'ترتيبات مباراة الكأس');
+    const body = `نص الرسالة الأصلية: ${subject}`;
+    const reply = `رد : ${subject}`;
+    const { club, hesham } = await given(async () => {
+      const madeClub = await createData('create the club with users', () => createClub(adminApi, runId, cleanup, { withUsers: true }));
+      cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+      const karim = await asAnotherUser(credentialsOfPerson(madeClub.person('كريم حسن')));
+      await sendWithBody(karim, { to: [madeClub.person('هشام رضا').name, madeClub.person('عمرو فتحي').name], subject, body });
+      return { club: madeClub, hesham: await asAnotherUser(credentialsOfPerson(madeClub.person('هشام رضا'))) };
+    });
+    const [karimName, amrName] = [club.person('كريم حسن').name, club.person('عمرو فتحي').name];
+    await when(() => answerWith(hesham, subject, 'رد'));
+    await then(async () => {
+      const form = hesham.correspondenceForm;
+      const [to, cc] = [await form.recipientsOf(form.to), await form.recipientsOf(form.cc)];
+      expect(to, "'إلى' should hold the sender").toContain(karimName);
+      expect(`${to} ${cc}`, 'the other recipient should not be on the reply').not.toContain(amrName);
+      await expect(form.subject, 'the subject of the reply').toHaveValue(reply);
+      await expectQuotes(hesham, karimName, subject, body);
+    });
+    await when(async () => {
+      await hesham.correspondenceForm.fillBody(`نشكركم، تم استلام الترتيبات. ${subject}`);
+      const sent = await hesham.correspondenceForm.send();
+      expect(sent.status, `the reply should be sent: ${sent.error ?? ''}`).toBe(200);
+    });
+    await then(async () => {
+      await expectSeesInMailbox(await asAnotherUser(credentialsOfPerson(club.person('كريم حسن'))), section(mailboxFolders.inbox), reply, 'كريم حسن');
+      await expectSeesInMailbox(hesham, section(mailboxFolders.sent), reply, 'هشام رضا');
+      await expectNotReceived(await asAnotherUser(credentialsOfPerson(club.person('عمرو فتحي'))), reply, 'عمرو فتحي');
+    });
+  });
+
+  test(...scenario('ACM-10-08', `
+    @Priority=1
+    Scenario: Verify that the recipient can reply to all recipients of an internal message
+    Given 'كريم حسن' sends the internal message 'ترتيبات مباراة الكأس' to 'هشام رضا' and 'عمرو فتحي'
+    When 'هشام رضا' opens it from 'الرسائل الواردة' and clicks 'رد على الجميع'
+    Then the reply is addressed to 'كريم حسن' with 'عمرو فتحي' in 'نسخة', without 'هشام رضا' himself, its subject is 'رد : ترتيبات مباراة الكأس' and it quotes the original message
+    When 'هشام رضا' writes his answer and sends it
+    Then the reply is in 'الرسائل الواردة' of 'كريم حسن' and 'عمرو فتحي' and in 'هشام رضا' 'الرسائل الصادرة'
+    And it does not reach 'منى سعيد'
+    #Arabic: التحقق من الرد على جميع مستلمي الرسالة الداخلية
+  `), async ({ runId, adminApi, cleanup, asAnotherUser }) => {
+    const subject = autoName(runId, 'ترتيبات مباراة الكأس');
+    const body = `نص الرسالة الأصلية: ${subject}`;
+    const reply = `رد : ${subject}`;
+    const { club, hesham } = await given(async () => {
+      const madeClub = await createData('create the club with users', () => createClub(adminApi, runId, cleanup, { withUsers: true }));
+      cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+      const karim = await asAnotherUser(credentialsOfPerson(madeClub.person('كريم حسن')));
+      await sendWithBody(karim, { to: [madeClub.person('هشام رضا').name, madeClub.person('عمرو فتحي').name], subject, body });
+      return { club: madeClub, hesham: await asAnotherUser(credentialsOfPerson(madeClub.person('هشام رضا'))) };
+    });
+    const [karimName, amrName, heshamName] = [club.person('كريم حسن').name, club.person('عمرو فتحي').name, club.person('هشام رضا').name];
+    await when(() => answerWith(hesham, subject, 'رد على الجميع'));
+    await then(async () => {
+      const form = hesham.correspondenceForm;
+      const [to, cc] = [await form.recipientsOf(form.to), await form.recipientsOf(form.cc)];
+      expect(to, "'إلى' should hold the sender").toContain(karimName);
+      expect(cc, "'نسخة' should hold the other recipient").toContain(amrName);
+      expect(`${to} ${cc}`, 'the one replying should not be a recipient').not.toContain(heshamName);
+      await expect(form.subject, 'the subject of the reply').toHaveValue(reply);
+      await expectQuotes(hesham, karimName, subject, body);
+    });
+    await when(async () => {
+      await hesham.correspondenceForm.fillBody(`تمت مراجعة الترتيبات وهي مناسبة. ${subject}`);
+      const sent = await hesham.correspondenceForm.send();
+      expect(sent.status, `the reply should be sent: ${sent.error ?? ''}`).toBe(200);
+    });
+    await then(async () => {
+      for (const name of ['كريم حسن', 'عمرو فتحي']) {
+        await expectSeesInMailbox(await asAnotherUser(credentialsOfPerson(club.person(name))), section(mailboxFolders.inbox), reply, name);
+      }
+      await expectSeesInMailbox(hesham, section(mailboxFolders.sent), reply, 'هشام رضا');
+      await expectNotReceived(await asAnotherUser(credentialsOfPerson(club.person('منى سعيد'))), reply, 'منى سعيد');
+    });
+  });
+
+  test(...scenario('ACM-10-09', `
+    @Priority=1
+    Scenario: Verify that the recipient can forward an internal message with its attachment to another person
+    Given 'كريم حسن' sends the internal message 'ترتيبات مباراة الكأس' with the attachment 'جدول_المباريات.pdf' to 'هشام رضا'
+    When 'هشام رضا' opens it from 'الرسائل الواردة' and clicks 'إعادة إرسال'
+    Then its subject is 'اعادة ارسال : ترتيبات مباراة الكأس', it quotes the original message, it keeps 'جدول_المباريات.pdf' and 'إلى' is empty for him to choose
+    When 'هشام رضا' sends it to 'منى سعيد'
+    Then the message is in 'منى سعيد' 'الرسائل الواردة' with 'جدول_المباريات.pdf' and in 'هشام رضا' 'الرسائل الصادرة'
+    And it does not reach 'كريم حسن'
+    #Arabic: التحقق من إعادة إرسال (تحويل) رسالة داخلية بمرفقها لشخص آخر
+  `), async ({ runId, adminApi, cleanup, asAnotherUser }, testInfo) => {
+    const subject = autoName(runId, 'ترتيبات مباراة الكأس');
+    const body = `نص الرسالة الأصلية: ${subject}`;
+    const forwarded = `اعادة ارسال : ${subject}`;
+    const fileName = 'جدول_المباريات';
+    const pdf = writeTestFile(testInfo.outputPath('attachments'), fileName, 'pdf', 60 * 1024);
+    const { club, hesham } = await given(async () => {
+      const madeClub = await createData('create the club with users', () => createClub(adminApi, runId, cleanup, { withUsers: true }));
+      cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+      const karim = await asAnotherUser(credentialsOfPerson(madeClub.person('كريم حسن')));
+      await sendWithBody(karim, { to: [madeClub.person('هشام رضا').name], subject, body, files: [pdf] });
+      return { club: madeClub, hesham: await asAnotherUser(credentialsOfPerson(madeClub.person('هشام رضا'))) };
+    });
+    const [karimName, monaName] = [club.person('كريم حسن').name, club.person('منى سعيد').name];
+    await when(() => answerWith(hesham, subject, 'إعادة إرسال'));
+    await then(async () => {
+      const form = hesham.correspondenceForm;
+      await expect(form.subject, 'the subject of the forwarded message').toHaveValue(forwarded);
+      await expectQuotes(hesham, karimName, subject, body);
+      await expect(form.attachment(fileName), `'${fileName}.pdf' should be kept`).toBeVisible();
+      // Soft, so the rest of the case still runs: seen live 2026-12-14, 'إلى' comes filled with the original sender
+      expect.soft(await form.recipientsOf(form.to), "'إلى' should be empty for the user to choose").not.toContain(karimName);
+    });
+    await when(async () => {
+      await hesham.correspondenceForm.pickRecipient(monaName, hesham.correspondenceForm.to);
+      const sent = await hesham.correspondenceForm.send();
+      expect(sent.status, `the message should be sent: ${sent.error ?? ''}`).toBe(200);
+    });
+    await then(async () => {
+      const mona = await asAnotherUser(credentialsOfPerson(club.person('منى سعيد')));
+      await expectSeesInMailbox(mona, section(mailboxFolders.inbox), forwarded, 'منى سعيد');
+      await mona.mailboxPage.openMessage(forwarded);
+      await expect(mona.page.locator('main'), `'${fileName}.pdf' should reach منى سعيد`).toContainText(fileName);
+      await expectSeesInMailbox(hesham, section(mailboxFolders.sent), forwarded, 'هشام رضا');
+      await expectNotReceived(await asAnotherUser(credentialsOfPerson(club.person('كريم حسن'))), forwarded, 'كريم حسن');
+    });
   });
 });

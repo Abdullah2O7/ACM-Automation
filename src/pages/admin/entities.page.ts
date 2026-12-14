@@ -3,8 +3,7 @@ import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
 import { answerStatus } from '../../utils/core/answer-status';
 import { actionTimeout, acmTimeouts } from '../../config/timeouts';
-import { newRunId } from '../../domain/acm-names';
-import { TEST_DATA_PREFIX } from '../../domain/test-data-naming';
+import { USER_NAME_PREFIX } from '../../domain/acm-names';
 
 /**
  * 'الجهات' (/secretary/addressbook), as seen on the live portal (2026-11-16).
@@ -31,6 +30,8 @@ export class EntitiesPage extends BasePage {
   readonly searchInput = this.page.getByPlaceholder('ابحث في الجهات والأشخاص…').first();
   readonly tree = this.page.getByRole('tree', { name: 'الجهات والأشخاص' });
   readonly dialog = this.page.getByRole('dialog');
+  /** What the search shows when nothing matches (seen 2026-12-13). */
+  readonly noMatch = this.page.getByText('لا يوجد سجل مطابق لهذا البحث');
 
   async open(): Promise<void> {
     await this.visit('/secretary/addressbook');
@@ -49,7 +50,7 @@ export class EntitiesPage extends BasePage {
     }
     // 'البريد الإلكتروني' is required for an entity since the December 2026 build ('هذا الحقل مطلوب.'): a case that does
     // not care about the address gets a unique test one.
-    await this.dialog.locator('#ab-email').fill(entity.email ?? `${TEST_DATA_PREFIX}-${newRunId()}@example.com`);
+    await this.dialog.locator('#ab-email').fill(entity.email ?? `${USER_NAME_PREFIX}-entity-${Date.now().toString(36)}@example.com`);
     await this.save();
   }
 

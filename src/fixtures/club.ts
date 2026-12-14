@@ -4,11 +4,11 @@ import { completeFirstSignIn, type AcmApi, type CabinetNode } from '../api/acm-a
 import { autoEmail, autoName, autoPassword, autoUserName } from '../domain/acm-names';
 import { archive, club, keptArchive, roles, type ClubEntity } from '../../test-data/acm/acm.data';
 
-/** A person of the sheet's club, as made for one case (names `auto-test-<runId>-...`). */
+/** A person of the sheet's club, as made for one case (names '<Arabic name> /<number>'). */
 export type ClubPerson = {
   /** The sheet's name, e.g. 'كريم حسن'. */
   sheetName: string;
-  /** The name on the portal, e.g. 'auto-test-<runId>-كريم حسن'. */
+  /** The name on the portal, e.g. 'كريم حسن /17'. */
   name: string;
   email: string;
   userName: string;
@@ -31,7 +31,7 @@ export type Club = {
 type Cleanup = (step: () => Promise<unknown>) => void;
 
 /**
- * The sheet's club, made through the API for one case: 'النادي الأهلي', its 3 sub-entities and the 5 persons - and with
+ * The club, made through the API for one case: 'نادي الحوار الرياضي /<number>', its 3 sub-entities and the 5 persons - and with
  * `withUsers`, a user ('مشغل', OTP off, first sign-in done) for each person. Everything is removed after the case:
  * users first, then persons, then entities (the clean-up runs last registered first).
  */
@@ -128,8 +128,8 @@ const alone = async <T>(make: () => Promise<T>): Promise<T> => {
 };
 
 /**
- * The archive ACM-08 archives into: 'auto-test-kept-أرشيف النادي الأهلي 2026' with its 3 sub-folders using
- * 'auto-test-kept-قالب أرشفة مراسلات النادي الأهلي' (the sheet's 10 index fields). Kept on the portal between runs
+ * The archive ACM-08 archives into: 'أرشيف نادي الحوار الرياضي 2026 (دائم)' with its 3 sub-folders using
+ * 'قالب أرشفة مراسلات نادي الحوار الرياضي (دائم)' (the sheet's 10 index fields). Kept on the portal between runs
  * (test-data keptArchive): found by name and made only when missing, never removed - the server keeps any folder that
  * has held an archived document, so a set made per run would stay behind every time.
  */
@@ -155,6 +155,22 @@ export const useKeptArchive = (adminApi: AcmApi): Promise<ArchiveSetup> =>
       }
     }
     return { templateName, mainFolder: keptArchive.mainFolder, subFolders: { ...keptArchive.subFolders }, cabinetIds };
+  });
+
+/**
+ * The kept folder for archiving with no index data (keptArchive.plainFolder), linked to the kept template whose only field
+ * is optional: since 2026-12-13 a folder without a template takes no documents. Made (or put back) when needed.
+ */
+export const useKeptPlainFolder = (adminApi: AcmApi): Promise<CabinetNode> =>
+  alone(async () => {
+    const templateId =
+      (await adminApi.archiveTemplateIdNamed(keptArchive.optionalTemplate)) ??
+      (await adminApi.createArchiveTemplate(keptArchive.optionalTemplate, [{ name: 'ملاحظات الأرشفة', type: 'نص', mandatory: false }]));
+    const node = await adminApi.keptPlainFolder(keptArchive.plainFolder);
+    if (node.archiveTemplateId !== templateId) {
+      await adminApi.linkCabinetTemplate(node.cabinetId, node.name, templateId);
+    }
+    return { ...node, archiveTemplateId: templateId };
   });
 
 /** The external entity of the sheet, 'الاتحاد المصري لكرة القدم', for one case (with an e-mail unless `email: null`). */

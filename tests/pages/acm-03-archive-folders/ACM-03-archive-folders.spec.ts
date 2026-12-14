@@ -6,7 +6,7 @@ import { autoName, autoUserName } from '../../../src/domain/acm-names';
 import { AcmApi, type CabinetNode } from '../../../src/api/acm-api';
 import { signInTab } from '../../../src/fixtures/session';
 import { escapeRegExp } from '../../../src/utils/core/text';
-import { archive, keptArchive, routes } from '../../../test-data/acm/acm.data';
+import { archive, keptArchive, keptName, routes } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-03 - Archive Folders
@@ -22,11 +22,15 @@ import { archive, keptArchive, routes } from '../../../test-data/acm/acm.data';
 // The cases work on kept folders (never removed: the server keeps any folder that has held a document) and give their
 // own disposable users grants there, removed again after the case. A grant is saved with PUT /cabinets/{id}/permissions
 // {permissions:[{appUserId, canRead, canWrite, canView, canCopy, includeSubFolders}]}: the screen's 'مشاهدة' is canRead
-// and canView together, 'تعديل' canWrite, 'نقل' canCopy, 'المجلدات الفرعية' includeSubFolders (the portal's code, 2026-12-06).
+// and canView together, 'تعديل' canWrite, 'نقل' canCopy, 'المجلدات الفرعية' includeSubFolders (the portal's code, 2026-12-06),
+// 'عرض/تحميل المرفقات' canDownload (new column, seen 2026-12-13: "فتح المرفقات ومعاينتها وتنزيلها وطباعتها، ولا تُفتح
+// المرفقات بدونها").
 
 /** The kept access folders: a main one with two sub-folders, none with an index template. */
-const accessFolders = { main: 'auto-test-kept-أرشيف الصلاحيات', first: 'auto-test-kept-أرشيف صلاحيات الكرة', second: 'auto-test-kept-أرشيف صلاحيات المالية' } as const;
+const accessFolders = { main: keptName('أرشيف الصلاحيات'), first: keptName('أرشيف صلاحيات الكرة'), second: keptName('أرشيف صلاحيات المالية') };
 type AccessFolders = { main: CabinetNode; first: CabinetNode; second: CabinetNode };
+/** A kept template with one optional field, for a kept access folder that cannot be without a template any more. */
+const optionalTemplate = keptArchive.optionalTemplate;
 
 const flatten = (nodes: CabinetNode[] | undefined): CabinetNode[] => (nodes ?? []).flatMap((node) => [node, ...flatten(node.children)]);
 
@@ -45,6 +49,18 @@ const useAccessFolders = async (adminApi: AcmApi): Promise<AccessFolders> => {
       await adminApi.createCabinet(name, { parentId: main.cabinetId });
     }
   }
+  // The kept access folders take documents with no index data. On 2026-12-09 the main one was found linked to a template
+  // with mandatory fields (picked by hand in 'إدارة المجلد' > 'نموذج الفهرسة', which saves at once), and the server cannot
+  // take a template off a folder (PUT with archiveTemplateId null keeps it): such a folder is linked instead to a kept
+  // template whose only field is optional.
+  // Every access folder gets the kept optional template: a template cannot be taken off a folder, and since 2026-12-13 the
+  // server refuses to archive into a folder without one ("لا يمكن الأرشفة في هذا المجلد لأنه غير مرتبط بنموذج أرشفة.")
+  for (const node of flatten(await adminApi.cabinetTree()).filter((candidate) => Object.values(accessFolders).includes(candidate.name))) {
+    const optional = (await adminApi.archiveTemplateIdNamed(optionalTemplate)) ?? (await adminApi.createArchiveTemplate(optionalTemplate, [{ name: 'ملاحظات الأرشفة', type: 'نص', mandatory: false }]));
+    if (node.archiveTemplateId !== optional) {
+      await adminApi.linkCabinetTemplate(node.cabinetId, node.name, optional);
+    }
+  }
   all = await find();
   const byName = (name: string): CabinetNode => {
     const node = all.find((candidate) => candidate.name === name);
@@ -56,14 +72,14 @@ const useAccessFolders = async (adminApi: AcmApi): Promise<AccessFolders> => {
   return { main: byName(accessFolders.main), first: byName(accessFolders.first), second: byName(accessFolders.second) };
 };
 
-type Rights = { view?: boolean; edit?: boolean; move?: boolean; subFolders?: boolean };
-type Grant = { appUserId: number; canRead: boolean; canWrite: boolean; canView: boolean; canCopy: boolean; includeSubFolders: boolean };
+type Rights = { view?: boolean; edit?: boolean; move?: boolean; subFolders?: boolean; download?: boolean };
+type Grant = { appUserId: number; canRead: boolean; canWrite: boolean; canView: boolean; canCopy: boolean; includeSubFolders: boolean; canDownload?: boolean };
 
 const grantsOf = async (adminApi: AcmApi, cabinetId: number): Promise<Grant[]> => JSON.parse((await adminApi.answerOf('GET', `/cabinets/${cabinetId}/permissions`)).text).value as Grant[];
 
 const saveGrants = async (adminApi: AcmApi, cabinetId: number, grants: Grant[]): Promise<void> => {
   const answer = await adminApi.answerOf('PUT', `/cabinets/${cabinetId}/permissions`, {
-    permissions: grants.map(({ appUserId, canRead, canWrite, canView, canCopy, includeSubFolders }) => ({ appUserId, canRead, canWrite, canView, canCopy, includeSubFolders })),
+    permissions: grants.map(({ appUserId, canRead, canWrite, canView, canCopy, includeSubFolders, canDownload }) => ({ appUserId, canRead, canWrite, canView, canCopy, includeSubFolders, canDownload: !!canDownload })),
   });
   if (answer.status >= 400) {
     throw new Error(`ACM_API_FAILED: PUT /cabinets/${cabinetId}/permissions answered ${answer.status}: ${answer.message}`);
@@ -75,7 +91,7 @@ const grant = async (adminApi: AcmApi, cleanup: (step: () => Promise<unknown>) =
   const others = (await grantsOf(adminApi, cabinetId)).filter((existing) => existing.appUserId !== appUserId);
   await saveGrants(adminApi, cabinetId, [
     ...others,
-    { appUserId, canRead: !!rights.view, canView: !!rights.view, canWrite: !!rights.edit, canCopy: !!rights.move, includeSubFolders: !!rights.subFolders },
+    { appUserId, canRead: !!rights.view, canView: !!rights.view, canWrite: !!rights.edit, canCopy: !!rights.move, includeSubFolders: !!rights.subFolders, canDownload: !!rights.download },
   ]);
   cleanup(() => revoke(adminApi, cabinetId, appUserId));
 };
@@ -95,7 +111,7 @@ let accessTemplates = 0;
 const archiveUser = async ({ adminApi, runId, cleanup, newUser }: AccessFixtures, permissions: string[]): Promise<ArchiveUser> => {
   accessTemplates += 1;
   const code = autoUserName(runId, `access-${accessTemplates}`);
-  const templateId = await adminApi.createRoleTemplate(code, code, permissions);
+  const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, permissions);
   cleanup(() => adminApi.deleteRoleTemplate(code));
   const user = await newUser();
   await adminApi.applyRoleTemplate(user.appUserId, templateId);
@@ -134,7 +150,7 @@ const openFolderAdministration = async (page: Page, cabinetId: number, folderNam
   await expect(page.getByRole('main').getByRole('heading', { name: folderName, exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('heading', { name: 'صلاحيات الوصول' })).toBeVisible();
 };
-const accessRow = (page: Page, fullName: string, right: 'مشاهدة' | 'تعديل' | 'نقل' | 'المجلدات الفرعية') => page.getByRole('checkbox', { name: new RegExp(`${escapeRegExp(fullName)}.*${right}`) });
+const accessRow = (page: Page, fullName: string, right: 'مشاهدة' | 'تعديل' | 'نقل' | 'عرض/تحميل المرفقات' | 'المجلدات الفرعية') => page.getByRole('checkbox', { name: new RegExp(`${escapeRegExp(fullName)}.*${right}`) });
 const saveAccess = (page: Page) => page.getByRole('main').getByRole('button', { name: 'حفظ', exact: true }).last();
 const grantButton = (page: Page) => page.getByRole('button', { name: 'منح صلاحية' });
 const granteePicker = (page: Page) => page.getByRole('combobox', { name: 'المجموعة أو المستخدم' });
@@ -592,7 +608,8 @@ test.describe('ACM-03 Archive Folders', () => {
       asSetup("grant user A 'مشاهدة' and 'تعديل' on the main folder without 'المجلدات الفرعية'", async () => {
         const kept = await useAccessFolders(adminApi);
         const made = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view', 'archive:create']);
-        await archiveInto(adminApi, adminApi, cleanup, kept.main.cabinetId, subject);
+        const archived = await archiveInto(adminApi, adminApi, cleanup, kept.main.cabinetId, subject);
+        expect(archived.status, `the document should be archived into '${kept.main.name}' (${archived.message})`).toBe(200);
         await grant(adminApi, cleanup, kept.main.cabinetId, made.appUserId, { view: true, edit: true });
         return { folders: kept, user: made };
       }),
@@ -914,7 +931,7 @@ test.describe('ACM-03 Archive Folders', () => {
     And the documents already archived keep their T1 index data unchanged
     #Arabic: التحقق من أن تغيير نموذج الفهرسة يسري على المستندات الجديدة فقط
   `), async ({ page, signIn, adminApi, runId, cleanup }) => {
-    const folderName = 'auto-test-kept-أرشيف تغيير النموذج';
+    const folderName = keptName('أرشيف تغيير النموذج');
     const { folder, firstTemplate, secondTemplate, oldDocument } = await given(async () => {
       const made = await asSetup('folder X with template T1 and a document indexed with T1', async () => {
         const firstId = (await adminApi.archiveTemplateIdNamed(keptArchive.template)) as number;
@@ -975,4 +992,231 @@ test.describe('ACM-03 Archive Folders', () => {
       void folders;
     });
   });
+  //------------------------------------------------------------------------------------------------------------------
+  // 'عرض/تحميل المرفقات' (added 2026-12-13): a fifth column of 'صلاحيات الوصول', canDownload in the grant. Without it a user
+  // with 'مشاهدة' sees the document and its attachment's name and size with "لا تملك صلاحية عرض/تحميل المرفقات"; with it
+  // the attachment has 'عرض' (a preview: GET /attachments/{id}/content?stampDocumentNumber=false) and 'تنزيل' (GET
+  // /attachments/{id}/content?stampDocumentNumber=true&download=true, the file with the reference number stamped).
+  //------------------------------------------------------------------------------------------------------------------
+
+  test(...scenario('ACM-03-24', `
+    @Priority=3
+    Scenario: Verify that 'صلاحيات الوصول' offers the 'عرض/تحميل المرفقات' right with its explanation
+    Given user A has 'مشاهدة' on a folder
+    When the admin opens 'الأرشيف' > 'إدارة المجلد' on that folder
+    Then 'صلاحيات الوصول' has the column 'عرض/تحميل المرفقات' between 'نقل' and 'المجلدات الفرعية'
+    And its help text says that it opens, previews, downloads and prints the attachments, and that attachments do not open without it
+    And user A's row has the 'عرض/تحميل المرفقات' checkbox unchecked
+    #Arabic: التحقق من ظهور صلاحية «عرض/تحميل المرفقات» وشرحها في صلاحيات الوصول
+  `), async ({ page, signIn, adminApi, runId, cleanup, newUser }) => {
+    const { folders, user } = await given(async () => {
+      const made = await asSetup("grant user A only 'مشاهدة' on the folder", async () => {
+        const kept = await useAccessFolders(adminApi);
+        const someone = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        await grant(adminApi, cleanup, kept.first.cabinetId, someone.appUserId, { view: true });
+        return { folders: kept, user: someone };
+      });
+      await signIn('ADMIN');
+      return made;
+    });
+    await when(() => openFolderAdministration(page, folders.first.cabinetId, folders.first.name));
+    await then(async () => {
+      const section = page.getByRole('main');
+      await expect(section, "the columns, with 'عرض/تحميل المرفقات' between 'نقل' and 'المجلدات الفرعية'").toContainText(/مشاهدة\s*تعديل\s*نقل\s*عرض\/تحميل المرفقات\s*المجلدات الفرعية/);
+      await expect(section, 'its help text').toContainText(/عرض\/تحميل المرفقات:\s*فتح المرفقات ومعاينتها وتنزيلها وطباعتها،?\s*ولا تُفتح المرفقات بدونها/);
+      await expect(accessRow(page, user.fullName, 'عرض/تحميل المرفقات'), "user A's 'عرض/تحميل المرفقات' is unchecked").not.toBeChecked();
+    });
+  });
+
+  test(...scenario('ACM-03-25', `
+    @Priority=1
+    Scenario: Verify that without 'عرض/تحميل المرفقات' the user sees the document but cannot view or download its attachment
+    Given a document with a PDF attachment is archived in a folder
+    And user A has 'مشاهدة' on the folder without 'عرض/تحميل المرفقات'
+    When user A opens the document in 'الأرشيف'
+    Then the document and the attachment's name and size are shown
+    And the message 'لا تملك صلاحية عرض/تحميل المرفقات' is shown
+    And 'عرض' and 'تنزيل' are not offered for the attachment
+    #Arabic: التحقق من منع عرض وتنزيل المرفقات بدون صلاحية «عرض/تحميل المرفقات»
+  `), async ({ adminApi, runId, cleanup, newUser, asAnotherUser }) => {
+    const subject = autoName(runId, 'مستند مرفقاته بدون صلاحية التنزيل');
+    const fileName = `${autoUserName(runId, 'archive-attachment')}.pdf`;
+    const { user, documentId } = await given(() =>
+      asSetup("archive a document with a PDF and grant user A only 'مشاهدة'", async () => {
+        const kept = await useAccessFolders(adminApi);
+        const someone = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        const archived = await archiveWithAttachment(adminApi, cleanup, kept.first.cabinetId, subject, fileName);
+        await grant(adminApi, cleanup, kept.first.cabinetId, someone.appUserId, { view: true });
+        return { user: someone, documentId: archived.documentId };
+      }),
+    );
+    const other = await when(async () => {
+      const signedIn = await asAnotherUser({ username: user.userName, password: user.password });
+      await openArchivedDocument(signedIn.page, documentId, subject);
+      return signedIn;
+    });
+    await then(async () => {
+      const main = other.page.getByRole('main');
+      await expect(main, "the attachment's name").toContainText(fileName);
+      await expect(main, "the message 'لا تملك صلاحية عرض/تحميل المرفقات'").toContainText('لا تملك صلاحية عرض/تحميل المرفقات');
+      await expect(main.getByRole('button', { name: 'عرض', exact: true }), "'عرض' should not be offered").toHaveCount(0);
+      await expect(main.getByRole('button', { name: 'تنزيل', exact: true }), "'تنزيل' should not be offered").toHaveCount(0);
+    });
+  });
+
+  test(...scenario('ACM-03-26', `
+    @Priority=1
+    Scenario: Verify that the server refuses an attachment's file to a user without 'عرض/تحميل المرفقات'
+    Given a document with a PDF attachment is archived in a folder
+    And user A has 'مشاهدة' on the folder without 'عرض/تحميل المرفقات'
+    When user A asks the server for the attachment directly, to preview it and to download it
+    Then both requests are refused and no file is returned
+    #Arabic: التحقق من رفض الخادم إرسال المرفق لمستخدم بدون صلاحية «عرض/تحميل المرفقات»
+  `), async ({ adminApi, runId, cleanup, newUser }) => {
+    const subject = autoName(runId, 'مستند مرفقه محمي');
+    const fileName = `${autoUserName(runId, 'protected-attachment')}.pdf`;
+    const { user, attachmentId } = await given(() =>
+      asSetup("archive a document with a PDF and grant user A only 'مشاهدة'", async () => {
+        const kept = await useAccessFolders(adminApi);
+        const someone = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        const archived = await archiveWithAttachment(adminApi, cleanup, kept.first.cabinetId, subject, fileName);
+        await grant(adminApi, cleanup, kept.first.cabinetId, someone.appUserId, { view: true });
+        return { user: someone, attachmentId: archived.attachmentId };
+      }),
+    );
+    const answers = await when(async () => ({
+      preview: await attachmentContent(user.api, attachmentId, false),
+      download: await attachmentContent(user.api, attachmentId, true),
+    }));
+    await then(async () => {
+      expect(answers.preview.status, `the preview should be refused (the server answered ${answers.preview.status} ${answers.preview.message})`).not.toBe(200);
+      expect(answers.download.status, `the download should be refused (the server answered ${answers.download.status} ${answers.download.message})`).not.toBe(200);
+    });
+  });
+
+  test(...scenario('ACM-03-27', `
+    @Priority=1
+    Scenario: Verify that 'عرض/تحميل المرفقات' lets the user preview and download the attachments of the folder
+    Given a document with a PDF attachment is archived in a folder
+    And user A has 'مشاهدة' on the folder
+    When the admin checks 'عرض/تحميل المرفقات' on user A's row in 'صلاحيات الوصول' and clicks 'حفظ'
+    And user A opens the document in 'الأرشيف'
+    Then 'عرض' and 'تنزيل' are offered for the attachment
+    And 'تنزيل' downloads the file with its name
+    And 'عرض' opens a preview of the file
+    #Arabic: التحقق من عرض وتنزيل المرفقات بعد منح صلاحية «عرض/تحميل المرفقات»
+  `), async ({ page, signIn, adminApi, runId, cleanup, newUser, asAnotherUser }) => {
+    const subject = autoName(runId, 'مستند مرفقاته قابلة للتنزيل');
+    const fileName = `${autoUserName(runId, 'downloadable-attachment')}.pdf`;
+    const { folders, user, documentId } = await given(async () => {
+      const made = await asSetup("archive a document with a PDF and grant user A 'مشاهدة'", async () => {
+        const kept = await useAccessFolders(adminApi);
+        const someone = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        const archived = await archiveWithAttachment(adminApi, cleanup, kept.first.cabinetId, subject, fileName);
+        await grant(adminApi, cleanup, kept.first.cabinetId, someone.appUserId, { view: true });
+        return { folders: kept, user: someone, documentId: archived.documentId };
+      });
+      await signIn('ADMIN');
+      await openFolderAdministration(page, made.folders.first.cabinetId, made.folders.first.name);
+      return made;
+    });
+    const other = await when(async () => {
+      await accessRow(page, user.fullName, 'عرض/تحميل المرفقات').click();
+      await saveAccess(page).click();
+      await expect.poll(async () => (await grantsOf(adminApi, folders.first.cabinetId)).find((existing) => existing.appUserId === user.appUserId)?.canDownload, { message: "'عرض/تحميل المرفقات' should be saved" }).toBe(true);
+      const signedIn = await asAnotherUser({ username: user.userName, password: user.password });
+      await openArchivedDocument(signedIn.page, documentId, subject);
+      return signedIn;
+    });
+    await then(async () => {
+      const main = other.page.getByRole('main');
+      await expect(main.getByRole('button', { name: 'تنزيل', exact: true }), "'تنزيل' is offered").toBeVisible();
+      await expect(main.getByRole('button', { name: 'عرض', exact: true }), "'عرض' is offered").toBeVisible();
+      const [download] = await Promise.all([other.page.waitForEvent('download', { timeout: 30_000 }), main.getByRole('button', { name: 'تنزيل', exact: true }).click()]);
+      expect(download.suggestedFilename(), "'تنزيل' downloads the file with its name").toBe(fileName);
+      await main.getByRole('button', { name: 'عرض', exact: true }).click();
+      await expect(other.page.getByRole('dialog').filter({ hasText: fileName }), "'عرض' opens a preview of the file").toBeVisible({ timeout: 20_000 });
+    });
+  });
+
+  test(...scenario('ACM-03-28', `
+    @Priority=2
+    Scenario: Verify that 'عرض/تحميل المرفقات' with 'المجلدات الفرعية' applies to the sub-folders' attachments
+    Given a document with a PDF attachment is archived in a sub-folder
+    And user A has 'مشاهدة', 'عرض/تحميل المرفقات' and 'المجلدات الفرعية' on its parent folder only
+    When user A downloads the attachment
+    Then the file is returned
+    #Arabic: التحقق من سريان صلاحية «عرض/تحميل المرفقات» على المجلدات الفرعية
+  `), async ({ adminApi, runId, cleanup, newUser }) => {
+    const subject = autoName(runId, 'مستند في مجلد فرعي');
+    const fileName = `${autoUserName(runId, 'subfolder-attachment')}.pdf`;
+    const { user, attachmentId } = await given(() =>
+      asSetup("archive a document with a PDF in the sub-folder and grant user A on the parent with 'المجلدات الفرعية'", async () => {
+        const kept = await useAccessFolders(adminApi);
+        const someone = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        const archived = await archiveWithAttachment(adminApi, cleanup, kept.first.cabinetId, subject, fileName);
+        await grant(adminApi, cleanup, kept.main.cabinetId, someone.appUserId, { view: true, download: true, subFolders: true });
+        return { user: someone, attachmentId: archived.attachmentId };
+      }),
+    );
+    const answer = await when(() => attachmentContent(user.api, attachmentId, true));
+    await then(async () => {
+      expect(answer.status, `the file of the sub-folder's document should be returned (the server answered ${answer.status} ${answer.message})`).toBe(200);
+    });
+  });
 });
+
+/** A small valid PDF (one page of text): the server stamps the reference number on it when it is downloaded. */
+const testPdf = (text: string): Buffer => {
+  const content = `BT /F1 18 Tf 72 760 Td (${text}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+};
+
+/** Archives a document with one PDF attachment into a folder (POST /archive, as 'إضافة' sends it); removed after the case. */
+const archiveWithAttachment = async (adminApi: AcmApi, cleanup: (step: () => Promise<unknown>) => void, cabinetId: number, subject: string, fileName: string): Promise<{ documentId: number; attachmentId: number }> => {
+  const file = testPdf('auto-test Hawar Club archive attachment');
+  const answer = await adminApi.answerOf('POST', '/archive', {
+    documentDate: new Date().toISOString(),
+    subject,
+    cabinetId,
+    indexValues: [],
+    initialAttachments: [{ fileName, contentType: 'application/pdf', sizeBytes: file.length, content: file.toString('base64') }],
+  });
+  if (answer.status !== 200) {
+    throw new Error(`ACM_API_FAILED: POST /archive answered ${answer.status}: ${answer.message}`);
+  }
+  const documentId = Number((JSON.parse(answer.text) as { value: number }).value);
+  cleanup(() => adminApi.deleteArchivedDocument(documentId));
+  const attachments = ((await adminApi.archivedDocument(documentId)).attachments ?? []) as { documentAttachmentId: number }[];
+  if (!attachments[0]) {
+    throw new Error(`ATTACHMENT_NOT_SAVED: the archived document ${documentId} has no attachment.`);
+  }
+  return { documentId, attachmentId: attachments[0].documentAttachmentId };
+};
+
+/** An attachment's file as the screen asks for it: 'عرض' (a preview) or 'تنزيل' (with the reference number stamped). */
+const attachmentContent = (api: AcmApi, attachmentId: number, download: boolean): Promise<{ status: number; message: string; text: string }> =>
+  api.answerOf('GET', `/attachments/${attachmentId}/content?stampDocumentNumber=${download}${download ? '&download=true' : ''}`);
+
+/** Opens an archived document's page (/secretary/archive/<id>). */
+const openArchivedDocument = async (page: Page, documentId: number, subject: string): Promise<void> => {
+  await page.goto(`${process.env.ACM_BASE_URL?.replace(/\/$/, '')}${routes.archive}/${documentId}`);
+  await expect(page.getByRole('main'), 'the document opens').toContainText(subject, { timeout: 30_000 });
+};
+

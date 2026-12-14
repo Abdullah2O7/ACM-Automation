@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { baseUrlOf } from '../config/portals';
 import type { Credentials } from '../config/auth-state';
 import { acmTimeouts } from '../config/timeouts';
+import { isOfRun, searchTextOf } from '../domain/acm-names';
 
 /**
  * The ACM server's own REST API (`/api/acm/...`), as the portal calls it. Used for what a case does NOT check: creating
@@ -197,7 +198,7 @@ export class AcmApi {
     const walk = (nodes: Node[] | undefined, depth: number): void => {
       for (const node of nodes ?? []) {
         const id = node.id ?? node.addressBookEntryId;
-        if (id !== undefined && node.name?.includes(text)) {
+        if (id !== undefined && isOfRun(node.name, text)) {
           found.push({ id, isPerson: Boolean(node.isPerson), depth });
         }
         walk(node.children, depth + 1);
@@ -487,8 +488,25 @@ export class AcmApi {
     return this.call('DELETE', `/correspondence/${documentId}`);
   }
 
+  /** The attachments of a record as the server keeps them: file name, type and size (GET /correspondence/{id}). */
+  async attachmentsOf(documentId: number): Promise<{ fileName: string; contentType: string; sizeBytes: number }[]> {
+    const record = await this.call<{ attachments?: { fileName: string; contentType: string; sizeBytes: number }[] }>('GET', `/correspondence/${documentId}?language=ar`);
+    return record.attachments ?? [];
+  }
+
+  /** The e-mail sendings of a record ('إرسال بالبريد'): GET /correspondence/{id}/dispatches. */
+  async dispatchesOf(documentId: number): Promise<Record<string, unknown>[]> {
+    const value = await this.call<unknown>('GET', `/correspondence/${documentId}/dispatches`);
+    return (Array.isArray(value) ? value : ((value as { data?: unknown[] })?.data ?? [])) as Record<string, unknown>[];
+  }
+
+  /** The body of a record as the server keeps it (HTML). */
+  async bodyOf(documentId: number): Promise<string> {
+    return (await this.call<{ body?: string }>('GET', `/correspondence/${documentId}?language=ar`)).body ?? '';
+  }
+
   /** A correspondence as the server has it (reference number, direction, type, ...). */
-  correspondence(documentId: number): Promise<{ documentId: number; documentNumber?: string; subject: string; documentDirectionName?: string; documentTypeName?: string }> {
+  correspondence(documentId: number): Promise<{ documentId: number; documentNumber?: string; subject: string; documentDirectionName?: string; documentTypeName?: string; isArchived?: boolean; cabinetId?: number | null; cabinetName?: string }> {
     return this.call('GET', `/correspondence/${documentId}?language=ar`);
   }
 
@@ -500,9 +518,9 @@ export class AcmApi {
   async correspondenceIds(folder: string, keyword: string): Promise<number[]> {
     const page = await this.call<{ data: { documentId: number; subject: string }[] }>(
       'GET',
-      `/correspondence?Folder=${folder}&SearchTerm=${encodeURIComponent(keyword)}&Language=ar&PageNumber=1&PageSize=50`,
+      `/correspondence?Folder=${folder}&SearchTerm=${encodeURIComponent(searchTextOf(keyword))}&Language=ar&PageNumber=1&PageSize=50`,
     );
-    return page.data.filter((record) => record.subject.includes(keyword)).map((record) => record.documentId);
+    return page.data.filter((record) => isOfRun(record.subject, keyword)).map((record) => record.documentId);
   }
 
   /** The id of an address book entry by its exact name, as the recipient pickers find it (e.g. 'السجل / Registry'). */
@@ -518,7 +536,7 @@ export class AcmApi {
   /**
    * Purges every correspondence of the case (its subjects carry the run id) that this account can see. Best effort:
    * internal mail between two other users is private to them, so the admin cannot purge it - an address book entry
-   * named in it then stays (as auto-test-...).
+   * named in it then stays (named with the case's ' /<number>').
    */
   async purgeCorrespondenceMatching(keyword: string): Promise<void> {
     // Sending internal mail makes more than one document (seen live 2026-11-16), and some only show once others are
@@ -534,7 +552,8 @@ export class AcmApi {
         return;
       }
       for (const id of ids) {
-        await this.purgeCorrespondence(id).catch(() => undefined);
+        // Since December 2026 the register form files every record into a folder: take it out of the archive first
+        await this.deleteArchivedDocument(id).catch(() => undefined);
       }
     }
   }
@@ -546,10 +565,11 @@ export class AcmApi {
    * POST /templates {name:{ar,en}, fields:[]} -> id, then PUT /templates/{id}/fields {fields:[{archiveTemplateFieldId:0,
    * fieldName:'field_N', fieldLabel:{ar,en}, templateFieldDataTypeId, isRequired, orderLevel, options:[{value,
    * translations:{ar,en}, sortOrder}]}]}. Data types: 1 نص, 2 كود (قائمة), 3 تاريخ, 4 رقم صحيح, 5 رقم عشري - the sheet's
-   * 'قائمة' and 'نعم/لا' are lists (2). Returns the template's id.
+   * 'قائمة' and 'نعم/لا' are lists (2). Since December 2026 a template needs a description ('الوصف إلزامي'; without one
+   * POST /templates answers 400): the name stands in when none is given. Returns the template's id.
    */
-  async createArchiveTemplate(name: string, fields: readonly { name: string; type: string; mandatory: boolean; options?: readonly string[] }[]): Promise<number> {
-    const templateId = await this.call<number>('POST', '/templates', { name: { ar: name, en: name }, fields: [] });
+  async createArchiveTemplate(name: string, fields: readonly { name: string; type: string; mandatory: boolean; options?: readonly string[] }[], description: string = name): Promise<number> {
+    const templateId = await this.call<number>('POST', '/templates', { name: { ar: name, en: name }, description, fields: [] });
     await this.call('PUT', `/templates/${templateId}/fields`, {
       fields: fields.map((field, index) => ({
         archiveTemplateFieldId: 0,
@@ -583,7 +603,7 @@ export class AcmApi {
   /** Removes every archive template whose name contains the text (a case's own). Best effort. */
   async deleteArchiveTemplatesMatching(text: string): Promise<void> {
     const page = await this.call<{ data: { archiveTemplateId: number; name: string }[] }>('GET', '/templates?Language=ar&PageNumber=1&PageSize=200');
-    for (const template of page.data.filter((candidate) => candidate.name.includes(text))) {
+    for (const template of page.data.filter((candidate) => isOfRun(candidate.name, text))) {
       await this.deleteArchiveTemplate(template.archiveTemplateId).catch(() => undefined);
     }
   }
@@ -618,7 +638,7 @@ export class AcmApi {
     const found: { id: number; depth: number }[] = [];
     const walk = (cabinets: Cabinet[] | undefined, depth: number): void => {
       for (const cabinet of cabinets ?? []) {
-        if (cabinet.name.includes(text)) {
+        if (isOfRun(cabinet.name, text)) {
           found.push({ id: cabinet.cabinetId, depth });
         }
         walk(cabinet.children, depth + 1);
@@ -700,8 +720,8 @@ export class AcmApi {
 
   /** Removes the tasks whose name contains the text (the case's own: they carry the run id). Best effort. */
   async deleteTasksMatching(keyword: string): Promise<void> {
-    const page = await this.call<{ data: { workTaskId: number; name: string }[] }>('GET', `/tasks?Keyword=${encodeURIComponent(keyword)}&Language=ar&PageNumber=1&PageSize=50`);
-    for (const task of page.data.filter((candidate) => candidate.name.includes(keyword))) {
+    const page = await this.call<{ data: { workTaskId: number; name: string }[] }>('GET', `/tasks?Keyword=${encodeURIComponent(searchTextOf(keyword))}&Language=ar&PageNumber=1&PageSize=50`);
+    for (const task of page.data.filter((candidate) => isOfRun(candidate.name, keyword))) {
       await this.call('DELETE', `/tasks/${task.workTaskId}`).catch(() => undefined);
     }
   }
@@ -746,7 +766,7 @@ export class AcmApi {
     return removed;
   }
 
-  /** Removes every receiving mailbox whose user starts with the given text (the tests' own: auto-test-...). */
+  /** Removes every receiving mailbox whose user starts with the given text (the tests' own: hawar-...). */
   async deleteMailboxes(userNamePrefix: string): Promise<void> {
     const mailboxes = await this.call<{ mailIngestionSettingId: number; userName: string }[]>('GET', '/settings/mail-ingestion');
     for (const mailbox of mailboxes.filter((candidate) => candidate.userName.startsWith(userNamePrefix))) {
@@ -777,7 +797,7 @@ export const completeFirstSignIn = async (userName: string, temporaryPassword: s
  * The template data type of a sheet type (GET /config/TemplateFieldDataType): 1 نص, 2 كود (قائمة), 3 تاريخ, 4 رقم صحيح,
  * 5 رقم عشري. The sheet's 'قائمة' and 'نعم/لا' are lists; 'رقم' is a whole number.
  */
-export const templateDataType = (sheetType: string): number => ({ نص: 1, قائمة: 2, 'نعم/لا': 2, تاريخ: 3, رقم: 4 })[sheetType] ?? 1;
+export const templateDataType = (sheetType: string): number => ({ نص: 1, قائمة: 2, 'نعم/لا': 2, تاريخ: 3, رقم: 4, 'رقم عشري': 5 })[sheetType] ?? 1;
 
 /** The options of a sheet field: its list, or نعم / لا for a yes/no field. */
 export const optionsOf = (field: { type: string; options?: readonly string[] }): string[] => (field.type === 'نعم/لا' ? ['نعم', 'لا'] : [...(field.options ?? [])]);

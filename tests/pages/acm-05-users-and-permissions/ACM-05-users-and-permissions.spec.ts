@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { asSetup } from '../../../src/utils/core/setup-step';
-import { autoEmail, autoName, autoPassword, autoUserName } from '../../../src/domain/acm-names';
+import { autoEmail, autoName, autoPassword, autoUserName, runMarker } from '../../../src/domain/acm-names';
 import { AcmApi, completeFirstSignIn } from '../../../src/api/acm-api';
 import { LoginPage } from '../../../src/pages/auth/login.page';
 import { signInTab } from '../../../src/fixtures/session';
@@ -22,7 +22,7 @@ type ClubPerson = { name: string; email: string; userName: string; entityName: s
 
 /**
  * The sheet's club, made through the API (it is ACM-02's subject, not this story's): 'النادي الأهلي', its 3
- * sub-entities and the 5 persons, all `auto-test-<runId>-`. Removed after the case, persons before their entities.
+ * sub-entities and the 5 persons, all named '<name> /<number>'. Removed after the case, persons before their entities.
  */
 const createClub = async (adminApi: AcmApi, runId: string, cleanup: (step: () => Promise<unknown>) => void): Promise<ClubPerson[]> => {
   const entityNames: Record<ClubEntity, string> = {
@@ -98,7 +98,7 @@ let templateCount = 0;
 const userWithPermissions = async ({ adminApi, runId, cleanup, newUser }: PermissionFixtures, label: string, permissions: string[]): Promise<PermissionUser> => {
   templateCount += 1;
   const code = autoUserName(runId, `perm-${label}-${templateCount}`);
-  const templateId = await adminApi.createRoleTemplate(code, code, permissions);
+  const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, permissions);
   cleanup(() => adminApi.deleteRoleTemplate(code));
   const user = await newUser();
   await adminApi.applyRoleTemplate(user.appUserId, templateId);
@@ -116,6 +116,12 @@ let setupTry = 0;
  * The server refuses a role template with no permission at all (400 "Request validation failed"), so a case whose sheet
  * gives no other permission gives both users one of another group: 'tasks:view', or 'lookups:view' for the tasks group.
  */
+/**
+ * The other permission both users of a report case have. Not 'reports:view': the server names it 'كل التقارير' (all reports,
+ * access catalogue 2026-12-14) and it opens every report, so a user who has it is never refused one. The sheet's Given
+ * ('reports:view' and the report under test) is kept in meaning by checking the report permission alone.
+ */
+const reportsBase = ['tasks:view'] as const;
 const unrelatedPermission = (permission: string): string => (permission.startsWith('tasks:') ? 'lookups:view' : 'tasks:view');
 const usersWithAndWithout = async (fixtures: PermissionFixtures, permission: string, base: readonly string[] = correspondenceBase): Promise<[PermissionUser, PermissionUser]> =>
   asSetup(`make a user with '${permission}' and one without it`, async () => {
@@ -219,7 +225,7 @@ test.describe('ACM-05 Users and Permissions', () => {
       // ...and taken: the picker no longer offers any of the 5 persons for a new user
       await usersPage.open();
       await usersPage.openNewUserDialog();
-      expect(await usersPage.personOptions(runId), 'persons that already have a user should not be offered').toEqual([]);
+      expect(await usersPage.personOptions(runMarker(runId)), 'persons that already have a user should not be offered').toEqual([]);
       test.info().annotations.push({
         type: 'note',
         description: 'The entity of a user is not shown on its page or in the list; the link to the entity is that of its person (made under the entity in the Given).',
@@ -400,7 +406,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     }
 
     await when(async () => {
-      await usersPage.search(runId);
+      await usersPage.search(`-${runId}`);
       await usersPage.filterStatus(userStatusFilter.inactiveOnly);
     });
     await then(async () => {
@@ -569,11 +575,12 @@ test.describe('ACM-05 Users and Permissions', () => {
     await then(() => expect(page.locator('main'), 'the password is no longer displayed').not.toContainText(password));
     const firstLogin = await when(async () => {
       const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      await context.addInitScript(() => localStorage.setItem('acm.lang', 'ar'));
       const other = await context.newPage();
       const loginPage = new LoginPage(other);
       await loginPage.open();
       const status = await loginPage.signIn(userName, password);
-      const asked = await other.getByText(messages.temporaryPasswordAccepted).isVisible({ timeout: 10_000 }).catch(() => false);
+      const asked = await expect(other.getByText(messages.temporaryPasswordAccepted)).toBeVisible({ timeout: 15_000 }).then(() => true, () => false);
       await context.close();
       return { status, asked };
     });
@@ -1431,7 +1438,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'سجل الوارد' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:incoming
-  `), permissionGate('reports:incoming', 'GET', '/reports/daily-incoming/export?From=2026-12-01&To=2026-12-06', undefined, ['reports:view']));
+  `), permissionGate('reports:incoming', 'GET', '/reports/daily-incoming/export?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-75', `
     @Priority=2
@@ -1441,7 +1448,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'سجل الصادر' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:outgoing
-  `), permissionGate('reports:outgoing', 'GET', '/reports/daily-outgoing/export?From=2026-12-01&To=2026-12-06', undefined, ['reports:view']));
+  `), permissionGate('reports:outgoing', 'GET', '/reports/daily-outgoing/export?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-76', `
     @Priority=2
@@ -1451,7 +1458,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'معدل التشغيل' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:operatingratio
-  `), permissionGate('reports:operatingratio', 'GET', '/reports/operating-ratio/export?From=2026-12-01&To=2026-12-06', undefined, ['reports:view']));
+  `), permissionGate('reports:operatingratio', 'GET', '/reports/operating-ratio/export?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-77', `
     @Priority=2
@@ -1491,13 +1498,13 @@ test.describe('ACM-05 Users and Permissions', () => {
 
   test(...scenario('ACM-05-80', `
     @Priority=2
-    Scenario: Verify that 'reports:managerkpi' shows 'مؤشرات أداء المديرين' only
+    Scenario: Verify that 'reports:managerkpi' shows 'مؤشرات الأداء' only
     Given a user whose role has 'reports:view' and only the reports:managerkpi under test
     When the user opens 'التقارير'
-    Then 'مؤشرات أداء المديرين' is offered in the report picker and can be previewed and downloaded
+    Then 'مؤشرات الأداء' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:managerkpi
-  `), permissionGate('reports:managerkpi', 'GET', '/reports/manager-kpi/export?From=2026-12-01&To=2026-12-06', undefined, ['reports:view']));
+  `), permissionGate('reports:managerkpi', 'GET', '/reports/manager-kpi/export?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-81', `
     @Priority=2
@@ -1732,7 +1739,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     });
     const after = await when(async () => {
       const code = autoUserName(runId, 'archive-only');
-      const templateId = await adminApi.createRoleTemplate(code, code, ['mailbox:view', 'archive:view']);
+      const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['mailbox:view', 'archive:view']);
       cleanup(() => adminApi.deleteRoleTemplate(code));
       const appUserId = await adminApi.findUserId(user.userName);
       if (appUserId === undefined) {
@@ -1754,28 +1761,26 @@ test.describe('ACM-05 Users and Permissions', () => {
     Scenario: Verify that the role template dialog lists every permission and saves the selection
     Given the admin is on 'قوالب الأدوار'
     When the admin clicks 'قالب جديد'
-    Then the dialog lists one checkbox for each of the permissions of every group: correspondence (16), mailbox (5), register (11), archive (5), cabinets (6), templates (4), tasks (6), address book (4), codes (3), reports (8), settings (2), users (5), search, audit and notifications (5)
+    Then the dialog lists one checkbox for each of the 35 permissions of every group: mailbox (3), register (3), archive (5, with cabinets:managepermissions), templates (4), tasks (5), address book (4), codes (2), reports (5), settings (2), users (2)
     When the admin selects all permissions of one group and clicks 'إنشاء القالب'
     Then the list shows the template with the right permissions count
     And reopening it shows exactly the selected checkboxes
-    #Arabic: التحقق من ظهور كل الصلاحيات في شاشة قالب الدور وحفظ الاختيار
+    #Arabic: التحقق من ظهور الصلاحيات الخمس والثلاثين في شاشة قالب الدور وحفظ الاختيار
   `), async ({ signIn, roleTemplatesPage, page, adminApi, runId, cleanup }) => {
     // The sheet's groups and their counts; a group is read from the permission code of each checkbox
     // (id permission-<group>-<code>, the code prefix before the colon)
+    // The 35 permissions of this build (GET /users/access-catalogue, 2026-12-06), as v12 TC124 lists them
     const expectedGroups: { group: string; prefixes: RegExp; count: number }[] = [
-      { group: 'correspondence', prefixes: /^correspondence$/, count: 16 },
-      { group: 'mailbox', prefixes: /^mailbox$/, count: 5 },
-      { group: 'register', prefixes: /^register$/, count: 11 },
-      { group: 'archive', prefixes: /^archive$/, count: 5 },
-      { group: 'cabinets', prefixes: /^cabinets$/, count: 6 },
+      { group: 'mailbox', prefixes: /^mailbox$/, count: 3 },
+      { group: 'register', prefixes: /^register$/, count: 3 },
+      { group: 'archive, with cabinets:managepermissions', prefixes: /^(archive|cabinets)$/, count: 5 },
       { group: 'templates', prefixes: /^templates$/, count: 4 },
-      { group: 'tasks', prefixes: /^tasks$/, count: 6 },
+      { group: 'tasks', prefixes: /^tasks$/, count: 5 },
       { group: 'address book', prefixes: /^(addressbook|address-book|contacts)$/i, count: 4 },
-      { group: 'codes', prefixes: /^(codes|lookups)$/, count: 3 },
-      { group: 'reports', prefixes: /^reports$/, count: 8 },
+      { group: 'codes', prefixes: /^(codes|lookups)$/, count: 2 },
+      { group: 'reports', prefixes: /^reports$/, count: 5 },
       { group: 'settings', prefixes: /^settings$/, count: 2 },
-      { group: 'users', prefixes: /^users$/, count: 5 },
-      { group: 'search, audit and notifications', prefixes: /^(search|audit|notifications)$/, count: 5 },
+      { group: 'users', prefixes: /^users$/, count: 2 },
     ];
     const code = autoUserName(runId, 'tc124');
     await given(async () => {

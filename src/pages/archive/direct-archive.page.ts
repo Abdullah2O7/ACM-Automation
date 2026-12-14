@@ -30,7 +30,7 @@ export class DirectArchivePage extends BasePage {
   readonly subject = this.main.getByRole('textbox', { name: /^الموضوع/ });
   readonly folder = this.main.getByRole('combobox', { name: 'المجلد' });
   readonly content = this.main.locator('[contenteditable="true"]').first();
-  readonly notes = this.main.getByRole('textbox', { name: 'ملاحظات' });
+  readonly notes = this.main.getByRole('textbox', { name: 'ملاحظات', exact: true });
   readonly fileInput = this.main.locator('input[type="file"]');
   readonly indexHeading = this.main.getByRole('heading', { name: /^حقول الفهرسة/ });
   readonly alerts = this.main.getByRole('alert');

@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Response } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
 import { acmTimeouts } from '../../config/timeouts';
@@ -45,12 +45,153 @@ export class RegisterPage extends BasePage {
   readonly acceptToInboxButton = this.page.getByRole('button', { name: 'قبول في الوارد', exact: true });
   readonly routeInternallyButton = this.page.getByRole('button', { name: 'توجيه داخلي', exact: true });
 
+  /**
+   * How a text of the shown body looks: bold, italic, underline and strikethrough (from the element or one around it up to
+   * the body), and the font, size, colour, background and alignment the browser computed for it.
+   */
+  async styleOf(text: string): Promise<{ bold: boolean; italic: boolean; underline: boolean; strike: boolean; font: string; size: string; color: string; background: string; align: string; list: string }> {
+    const element = this.details.getByText(text, { exact: true }).last();
+    await expect(element, `'${text}' in the body`).toBeVisible();
+    return element.evaluate((node) => {
+      const chain: Element[] = [];
+      for (let current: Element | null = node; current && current.tagName !== 'MAIN'; current = current.parentElement) {
+        chain.push(current);
+      }
+      const style = getComputedStyle(node);
+      const decorated = (line: string) => chain.some((item) => getComputedStyle(item).textDecorationLine.includes(line) || (line === 'underline' ? item.tagName === 'U' : ['S', 'STRIKE', 'DEL'].includes(item.tagName)));
+      const background = chain.map((item) => getComputedStyle(item).backgroundColor).find((color) => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent') ?? '';
+      const block = chain.find((item) => getComputedStyle(item).display !== 'inline') ?? node;
+      const list = chain.find((item) => item.tagName === 'UL' || item.tagName === 'OL');
+      return {
+        bold: Number(style.fontWeight) >= 600,
+        italic: style.fontStyle === 'italic',
+        underline: decorated('underline'),
+        strike: decorated('line-through'),
+        font: style.fontFamily,
+        size: style.fontSize,
+        color: style.color,
+        background: chain.length ? background : '',
+        align: getComputedStyle(block).textAlign,
+        list: list ? list.tagName.toLowerCase() : '',
+      };
+    });
+  }
+
+  /** 'إرسال بالبريد الإلكتروني' (seen live 2026-12-07): إلى, نسخة إلى, 'المرفقات المضمّنة', 'إلغاء', 'إرسال البريد'. */
+  readonly mailDialog = this.page.getByRole('dialog').filter({ hasText: 'إرسال بالبريد الإلكتروني' });
+
+  /**
+   * 'إرسال بالبريد' on the open record, then 'إرسال البريد' in its dialog: since December 2026 registering an outgoing
+   * e-mail does not send it; this does (through the page's live connection, not a plain request - check the record's
+   * dispatches after). Returns what the dialog listed (recipients, 'المرفقات المضمّنة').
+   */
+  async sendByMail(addRecipient?: string): Promise<string> {
+    await this.details.getByRole('button', { name: 'إرسال بالبريد', exact: true }).click();
+    await expect(this.mailDialog).toBeVisible();
+    // It first shows "جارٍ تحميل المراسَلين…" while it loads the recipients and attachments
+    await expect(this.mailDialog).not.toContainText('جارٍ تحميل', { timeout: acmTimeouts.apiCall });
+    if (addRecipient) {
+      // A record registered from a Registry request has no 'إلى' yet: 'إضافة من الجهات' (a search box) adds one
+      await this.mailDialog.getByRole('combobox').first().click();
+      await this.page.keyboard.type(addRecipient.split(' ')[0]);
+      await this.page.locator('[role="option"]').filter({ hasText: addRecipient }).first().click();
+    }
+    const dialog = await this.mailDialog.innerText();
+    await this.mailDialog.getByRole('button', { name: 'إرسال البريد', exact: true }).click();
+    // Then a confirmation: "إرسال هذا المستند بالبريد الإلكتروني؟" - "إلى: 1 · نسخة إلى: 0 · المرفقات: 1. لا يمكن استرجاع البريد بعد إرساله."
+    const confirmation = this.page.getByRole('alertdialog').or(this.page.getByRole('dialog').filter({ hasText: 'إرسال هذا المستند بالبريد الإلكتروني؟' })).last();
+    await expect(confirmation).toBeVisible();
+    const confirmed = await confirmation.innerText();
+    await confirmation.getByRole('button', { name: 'إرسال البريد', exact: true }).click();
+    await expect(this.mailDialog).toBeHidden({ timeout: acmTimeouts.apiCall });
+    return `${dialog}\n${confirmed}`;
+  }
+
+  /**
+   * 'بانتظار التسجيل' (?folder=RegistryRequests, seen live 2026-12-09): internal requests sent to 'السجل / Registry'. A
+   * request opens (&request=<id>) as 'مسودة صادرة رسمية': الموضوع, النص, 'نوع المستند' (required), ملاحظات, سري,
+   * 'المجلد' (required), 'إضافة مرفق', 'تسجيل الصادر' and 'حفظ المسودة'. There is no recipient: it is added when sending.
+   */
+  readonly registerRequestButton = this.page.locator('main').getByRole('button', { name: 'تسجيل الصادر', exact: true });
+
+  async openRegistryRequests(): Promise<void> {
+    await this.visit('/secretary/register?folder=RegistryRequests');
+    await expect(this.page.getByRole('heading', { name: 'بانتظار التسجيل' }).first()).toBeVisible({ timeout: acmTimeouts.pageLoad });
+  }
+
+  async openRegistryRequest(requestId: number): Promise<void> {
+    await this.visit(`/secretary/register?folder=RegistryRequests&request=${requestId}`);
+    await expect(this.registerRequestButton).toBeVisible({ timeout: acmTimeouts.pageLoad });
+  }
+
+  /**
+   * Registers the open request as outgoing: attaches the files first (the first upload saves the draft and the form
+   * stops answering, so the request is opened again - the draft keeps the file), then 'نوع المستند', 'المجلد' and
+   * 'تسجيل الصادر' (POST /registry/requests/{id}/finalize answers the reference, e.g. '2026/328/O').
+   */
+  async registerRequest(requestId: number, { type, folder, files = [] }: { type: string; folder: string; files?: string[] }): Promise<{ status: number; reference?: string; error?: string }> {
+    const main = this.page.locator('main');
+    if (files.length) {
+      const chooser = this.page.waitForEvent('filechooser');
+      const uploaded = this.page.waitForResponse((answer) => /\/registry\/requests\/\d+\/official-draft\/attachments$/.test(answer.url()) && answer.request().method() === 'POST', { timeout: acmTimeouts.apiCall });
+      await main.getByText('إضافة مرفق', { exact: true }).click();
+      await (await chooser).setFiles(files);
+      await uploaded;
+      await this.openRegistryRequest(requestId);
+    }
+    await main.getByRole('combobox', { name: 'نوع المستند' }).selectOption({ label: type });
+    await main.getByRole('combobox', { name: 'المجلد' }).click();
+    await this.page.locator('[role="option"]').filter({ hasText: folder }).first().click();
+    const [answer] = await Promise.all([
+      this.page.waitForResponse((response) => /\/registry\/requests\/\d+\/finalize$/.test(response.url()) && response.request().method() === 'POST', { timeout: acmTimeouts.apiCall }),
+      this.registerRequestButton.click(),
+    ]);
+    const body = (await answer.json().catch(() => ({}))) as { value?: string; errorMessage?: string };
+    return { status: answer.status(), reference: typeof body.value === 'string' ? body.value : undefined, error: body.errorMessage };
+  }
+
   async openFolder(folder: RegisterFolder): Promise<void> {
     await Promise.all([this.waitForList(), this.visit(`/secretary/register?folder=${folder}`)]);
     await expect(this.searchBox).toBeVisible({ timeout: acmTimeouts.pageLoad });
   }
 
   /** Opens a record of a folder by its document id, and waits for its details. */
+  /**
+   * 'توجيه داخلي' of the opened unclassified record (dialog seen live 2026-12-09: 'إلى *', 'إضافة نسخة', 'إضافة نسخة مخفية',
+   * 'المجلد *', 'ملاحظة اختيارية'). The screen then sends POST /registry/incoming/{id}/route (no folder in it) and, for the
+   * folder, POST /correspondence/{id}/archive. Returns the route's answer and whether the dialog closed.
+   */
+  async routeInternally(recipient: string, folder: string): Promise<{ routeStatus?: number; archiveStatus?: number; dialogClosed: boolean; shownMessage: string }> {
+    await this.routeInternallyButton.click();
+    const dialog = this.page.getByRole('dialog').filter({ hasText: 'توجيه داخلي' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('combobox', { name: /^إلى/ }).click();
+    await this.page.keyboard.type(recipient);
+    const escaped = recipient.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await this.page.locator('[role="option"]').filter({ hasText: new RegExp(`^\\s*${escaped}`) }).first().click();
+    await this.page.keyboard.press('Escape');
+    await dialog.getByRole('combobox', { name: 'المجلد' }).click();
+    await this.page.locator('[role="option"]').filter({ hasText: folder }).first().click();
+    let archiveStatus: number | undefined;
+    const archiveWatch = (answer: Response): void => {
+      if (/\/correspondence\/\d+\/archive$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST') archiveStatus = answer.status();
+    };
+    this.page.on('response', archiveWatch);
+    const [route] = await Promise.all([
+      this.page.waitForResponse((answer) => /\/registry\/incoming\/\d+\/route$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST', { timeout: acmTimeouts.pageLoad }).catch(() => undefined),
+      dialog.getByRole('button', { name: 'توجيه داخلي', exact: true }).click(),
+    ]);
+    // the dialog closes on success; the archive call follows the route (none is made for some folders: wait a little)
+    await dialog.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => undefined);
+    if (archiveStatus === undefined) {
+      await this.page.waitForResponse((answer) => /\/correspondence\/\d+\/archive$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST', { timeout: 5_000 }).catch(() => undefined);
+    }
+    this.page.off('response', archiveWatch);
+    const dialogClosed = !(await dialog.isVisible().catch(() => false));
+    const shownMessage = (await this.page.locator('[role="alert"], [role="status"], .toast, [data-sonner-toast]').allInnerTexts().catch(() => [])).join(' | ').trim();
+    return { routeStatus: route?.status(), archiveStatus, dialogClosed, shownMessage };
+  }
+
   async openRecord(folder: RegisterFolder, documentId: number): Promise<void> {
     await this.visit(`/secretary/register?folder=${folder}&focus=${documentId}`);
     await expect(this.details.getByText('تفاصيل الرسالة').first().or(this.details.getByText(`#${documentId}`).first()).first()).toBeVisible({

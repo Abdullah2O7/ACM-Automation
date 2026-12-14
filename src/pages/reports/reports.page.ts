@@ -20,8 +20,54 @@ export class ReportsPage extends BasePage {
   readonly to = this.page.locator('#report-to');
   readonly previewButton = this.page.getByRole('button', { name: 'معاينة', exact: true });
   readonly downloadButton = this.page.getByRole('button', { name: 'تنزيل', exact: true });
-  /** Where the preview is shown: 'معاينة' opens it in a dialog (seen live 2026-11-16), the PDF embedded or as a table. */
-  readonly preview = this.page.getByRole('dialog').first();
+  /**
+   * Where the preview is shown: since December 2026 a region 'معاينة التقرير' under the form ("تُعرض المعاينة بصيغة PDF؛
+   * ويُنزَّل الملف بالصيغة المختارة.") with its own 'تنزيل' and 'إغلاق' (until then a dialog).
+   */
+  readonly preview = this.page.getByRole('region', { name: 'معاينة التقرير' }).or(this.page.getByRole('dialog')).first();
+  readonly closePreviewButton = this.preview.getByRole('button', { name: 'إغلاق' });
+  /**
+   * The entity filter of 'مؤشرات الأداء': since December 2026 'الجهات' (#report-unit, 'كل الجهات المتاحة لك' or one entity,
+   * a searchable list 'ابحث عن جهة…'); until then 'الوحدة' with 'كل الوحدات المتاحة لك'.
+   */
+  readonly unitPicker = this.page.locator('#report-unit');
+
+  /** The texts of a picker's options (the list is closed again). */
+  async optionsOf(picker: 'report' | 'format' | 'unit'): Promise<string[]> {
+    const control = picker === 'report' ? this.reportPicker : picker === 'format' ? this.formatPicker : this.unitPicker;
+    await control.click();
+    await expect(this.page.getByRole('option').first()).toBeVisible();
+    const options = (await this.page.getByRole('option').allInnerTexts()).map((option) => option.trim()).filter(Boolean);
+    await this.page.keyboard.press('Escape');
+    return options;
+  }
+
+  /** The messages shown under the period (e.g. "أدخل تاريخ البداية وتاريخ النهاية."). */
+  periodMessage(text: string | RegExp) {
+    return this.page.locator('main').getByText(text).first();
+  }
+
+  async chooseUnit(name: string): Promise<void> {
+    await this.unitPicker.click();
+    await this.page.getByRole('option', { name, exact: true }).click();
+  }
+
+  async closePreview(): Promise<void> {
+    if (await this.closePreviewButton.isVisible()) {
+      await this.closePreviewButton.click();
+    }
+  }
+
+  /** Every row of a downloaded Excel report as cell texts (row 1 the period, row 2 the count, then the header and the lines). */
+  async rowsOf(download: Download): Promise<string[][]> {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(await download.path());
+    const rows: string[][] = [];
+    workbook.worksheets[0].eachRow((row) => {
+      rows.push((row.values as unknown[]).slice(1).map((cell) => (cell === null || cell === undefined ? '' : String(cell).trim())));
+    });
+    return rows;
+  }
 
   async open(): Promise<void> {
     await this.visit('/secretary/reports');
@@ -97,7 +143,7 @@ export class ReportsPage extends BasePage {
   }
 
   async download(): Promise<Download> {
-    const [download] = await Promise.all([this.page.waitForEvent('download', { timeout: acmTimeouts.pageLoad }), this.downloadButton.click()]);
+    const [download] = await Promise.all([this.page.waitForEvent('download', { timeout: acmTimeouts.pageLoad }), this.downloadButton.first().click()]);
     return download;
   }
 }

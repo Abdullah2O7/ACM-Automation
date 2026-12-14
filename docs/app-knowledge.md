@@ -9,6 +9,9 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
 - **Direction & Language:** Default language is Arabic (`ar`) with Right-to-Left (`rtl`) layout.
 - **Language Switch:** Controlled via UI; stores `acm.lang` in `localStorage` (`ar` / `en`).
 - **Theme:** Supports dark/light mode via `acm.theme` in `localStorage`.
+- **Menu:** the register's module (/secretary/register) is called 'المخاطبات الرسمية' in the menu since December 2026 (it was 'الصادر و الوارد'; older comments and sheet texts still use the old name). The operational links are 'البريد الداخلي', 'المخاطبات الرسمية', 'الأرشيف', 'المهام'.
+- **Register form (December 2026):** 'تاريخ المراسلة' opens filled with today and the time; 'المجلد' (الأرشيف) is mandatory with its own message "اختر مجلدًا قبل التسجيل."; 'موجه إلى', 'الموضوع' and 'النص' show "هذا الحقل مطلوب.". The tests archive into the kept folder 'أرشيف بنموذج اختياري', linked to 'قالب أرشفة بحقل اختياري' (one optional field), because a folder without a template is no longer offered.
+- **Reports (December 2026):** the filter of 'مؤشرات الأداء' is 'الجهات' (#report-unit, 'كل الجهات المتاحة لك' + every entity, searchable), it was 'الوحدة'; the period opens filled with the last 30 days.
 
 ## 2. Authentication & Security
 - Standard web session / token-based authentication.
@@ -30,7 +33,9 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
 - Index Fields: Supports Text, Number, Date, List (dropdown), and Boolean (نعم/لا) with mandatory and optional enforcement.
 
 ## 5. Test Data Lifecycle
-- All runtime test data should be prefixed with `auto-test-`.
+- Test data has real Arabic names of Hawar Sports Club with the case number at the end ('نادي الحوار الرياضي /17'); user
+  names and e-mails are Latin ('hawar-karim-hassan-17'). Until 2026-12-07 it was prefixed `auto-test-<runId>-` (leftovers
+  with that prefix may still exist; folders and entities that documents point at cannot be deleted).
 - Clean up test records after test suite completion to maintain pristine system state.
 
 ## 6. Learned on the live portal (2026-11-16, ACM-01 / ACM-06)
@@ -75,6 +80,10 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   `mailbox:actions-explicit` / `register:actions-explicit` by itself. `/auth/me` gives a user's effective permissions
   (`register:view` brings the 7 register lists and `correspondence:view`). v11's TC108 (correspondence permissions) is not
   applicable for that reason (user decision 2026-12-06); the other permission cases name codes outside the catalogue too.
+- **Report permissions (catalogue labels, 2026-12-14):** 'reports:view' = «كل التقارير» (every report, not just the page),
+  'reports:incoming' = «سجل الوارد», 'reports:outgoing' = «سجل الصادر», 'reports:operatingratio' = «معدل التشغيل»,
+  'reports:managerkpi' = «مؤشرات الأداء», 'reports:managerkpiunits' = «اختيار الجهات في مؤشرات الأداء». A user with
+  «كل التقارير» may export every report, so a report case's user without the report permission must not have it either.
 - New-user dialog (December 2026 build): the picker is 'شخص أو جهة داخلية في الجهات' (a person or an internal entity) and
   there is a new 'نسخ صلاحيات من'. The 'جهة جديدة' form requires 'البريد الإلكتروني' for an entity.
 - (ACM-05, 2026-11-16) List cells carry `data-column="userName|fullName|email|state"`; status texts are **'مُفعّل' / 'غير مُفعّل'**
@@ -85,10 +94,23 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   OTP switch `#user-two-factor` is off by default, even when the person has an e-mail.
 - Clicking a row opens `?user=<id>`: 'إيقاف' / 'تفعيل' ask to confirm (optional reason) → `PUT /users/{id}/status
   {isActive, reason}`, toast "تم إيقاف الحساب". The user's page does not show the person's entity.
+- 'إعادة تعيين كلمة المرور' (user page) asks to confirm, then `POST /users/{id}/password/reset` -> {appUserId, deliveredTo,
+  temporaryPassword}; the next first sign-in (`POST /auth/password/first-use`) sets the user's own password. With OTP on, that
+  call answers {requiresTwoFactor:true, challengeToken} and the new password is NOT saved: turn OTP off first
+  (`PUT /users/{id}/security {twoFactorEnabled:false, expiresAt:null}`). 2026-12-09: the person asked that every automation
+  user (hawar.sara/karim/mona and the 16 leftover hawar-<key>-<N> users) gets the one password they chose; it is in
+  runtime/guide-users.json (git-ignored), never in a shared file.
 
 ### Address book (الجهات)
 - `POST /api/acm/addressbook` entity `{name, addressBookTypeId (1 داخلى, 2 خارجى), parentId?, isPerson:false}` / person
   `{parentId, name, email, isPerson:true}`; `DELETE /api/acm/addressbook/{id}` ("لا يمكن حذف سجل يضم أشخاصًا أو مذكور في مراسلة").
+- Search box "ابحث في الجهات والأشخاص…" (checked live 2026-12-13, ACM-02-09..17): filters the tree as you type, on the
+  screen (no search call). It matches a **continuous part** of the name (words in another order do not match), the
+  e-mail and the code; letter case and spaces around the text are ignored. **The phone is not searched**, and **no Arabic
+  spelling is folded**: 'احمد' does not find 'أحمد', 'للاسكواش' not 'للإسكواش', 'المصري' not 'المصرى'. A person is shown
+  under its entity and sub-entity. Nothing found: "لا يوجد سجل مطابق لهذا البحث"; emptying the box shows the whole
+  tree again (there is no clear button). A node's details: 'الكود', 'البريد الإلكتروني', 'الهاتف', 'الحساب المرتبط', #id.
+  'الكود' and 'الهاتف' are saved with `PUT /addressbook/{id}` (the entry as `GET /addressbook/{id}` gives it, plus code/phone).
 
 ### Lookups (أكواد النظام)
 - Tables: الأقسام = `Department`, الأولوية = `TaskPriority`, نوع الجهة = `AddressBookType`, نوع الوثيقة = `DocumentType`.
@@ -99,6 +121,18 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   record is purged). Cases that need a used value keep one value of their own (test-data/acm/acm.data.ts `keptLookupValues`).
 
 ### Settings (الإعدادات)
+- **Changed 2026-12-07:** the intake log 'سجل الاستلام' (#ledger-outcome, #ledger-from ...) is **gone from the screen**
+  (its texts are still in the portal's translations and `GET /api/acm/settings/mail-ingestion/messages` still exists, but
+  no screen shows it) - ACM-08-11 reads the log from that API (team verdict 2026-12-07). The page is ready when the heading 'استقبال البريد' shows.
+- 'ملخص السجل اليومي' (2026-12-07): the summary job runs by itself every few minutes (last run e.g. {state:'Running', at, detail:
+  'Published 0 summary(ies) to 4 recipient(s); 2 already sent this run.'}, its time moving on) and sends each summary once per
+  run; after 'إرسال الآن' the summary e-mail did reach the test inbox, but a recipient with a system account got **no in-portal
+  notification**.
+- **Changed 2026-12-07 (users and first sign-in):** the 'مستخدم جديد' dialog asks how to give permissions first
+  ('الصلاحيات': مجموعة الصلاحيات / نسخ صلاحيات / إضافة لاحقًا, the last by default); '#user-template' shows after
+  'مجموعة الصلاحيات'. Signing in with a temporary password goes straight to /login/password, filled in, saying "تم إنشاء
+  حسابك بكلمة مرور مؤقتة. اختر كلمة مرور خاصة بك لإكمال تسجيل الدخول." (before: "كلمة المرور المؤقتة صحيحة...").
+  An archived document's page shows a whole number as typed ('25000'; before: '25,000').
 - A new receiving mailbox is saved as **"متوقف"** (receiving off); "يستقبل" needs the card's switch "الاستقبال من هذا الصندوق".
   The app password is never shown again: the card says "تم حفظ كلمة مرور التطبيق" and the edit form's field is empty.
   `POST/DELETE /api/acm/settings/mail-ingestion[/{id}]`.
@@ -125,7 +159,15 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   grant: "لم تُمنح صلاحيات هنا. تسري صلاحيات المجلد الأب فقط إذا شملت المجلدات الفرعية."; combobox 'المجموعة أو المستخدم',
   'منح صلاحية' and 'حفظ' (both disabled until something changes). API: `GET/PUT /api/acm/cabinets/{id}/permissions`;
   a grant is `{cabinetId, appUserId, userName, fullName, canRead, canWrite, canView, canCopy, includeSubFolders}` (5 flags
-  for the screen's 4 checkboxes - the mapping is not confirmed yet). Grants seen are per user only; the grantee list
+  for the screen's 4 checkboxes - the mapping is not confirmed yet). **Since 2026-12-13 a fifth column, 'عرض/تحميل المرفقات'
+  = `canDownload`** (help: "فتح المرفقات ومعاينتها وتنزيلها وطباعتها، ولا تُفتح المرفقات بدونها"). Without it a document page
+  shows the attachment's name and size with "لا تملك صلاحية عرض/تحميل المرفقات"; with it 'عرض' (a preview,
+  `GET /attachments/{id}/content?stampDocumentNumber=false`) and 'تنزيل' (`...?stampDocumentNumber=true&download=true`, the
+  reference number stamped on the file). A PDF the server cannot stamp makes 'تنزيل' answer 500 with nothing shown.
+  **Since 2026-12-13 a folder without an index template takes no documents**: POST /archive answers 400 "لا يمكن الأرشفة في
+  هذا المجلد لأنه غير مرتبط بنموذج أرشفة. اختر مجلدًا مرتبطًا بنموذج.", and 'توجيه داخلي' > 'المجلد' lists only folders
+  with a template. Attachments travel inside POST /archive: `initialAttachments:[{fileName, contentType, sizeBytes,
+  content(base64)}]`; a document's attachments carry `documentAttachmentId`. Grants seen are per user only; the grantee list
   (`GET /users/access-copy-sources`) holds users, no groups.
 - 'نوع المستند' offers بريد الكترونى / فاكس / خطاب. The 'المجلد' list shows each folder with its template ("بدون نموذج" when
   none). Choosing a folder with a template adds "حقول الفهرسة — <template>" ("الحقول المعلَّمة بنجمة إلزامية، ولن يُرسَل الطلب
@@ -157,9 +199,32 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   isRequired, options[{templateFieldOptionId, value}]).
 - 'صلاحيات الوصول' > 'المجموعة أو المستخدم' offers **users only** (each option: full name, then user name on a second line):
   there are no groups, so TC152 (ACM-03-16, a grant to a group) fails.
-- Kept folders of the access cases: 'auto-test-kept-أرشيف الصلاحيات' with 'auto-test-kept-أرشيف صلاحيات الكرة' and
-  '...صلاحيات المالية' (no template); the kept 'أرشيف إدارة الكرة' (template 425, 5 mandatory fields) for index edits.
-  Two 'auto-test-kept-أرشيف بدون نموذج' exist (made by two parallel runs; both harmless).
+- Kept folders of the access cases: 'أرشيف الصلاحيات (دائم)' with 'أرشيف صلاحيات الكرة (دائم)' and
+  'أرشيف صلاحيات المالية (دائم)' (no template); the kept 'أرشيف إدارة الكرة (دائم)' (template 425 'قالب أرشفة مراسلات نادي
+  الحوار الرياضي (دائم)', 5 mandatory fields) for index edits; 'أرشيف بدون نموذج (دائم)' (id 779) and a second one made by two
+  parallel runs, 'أرشيف بدون نموذج - نسخة ثانية (دائم)' (780). Renamed from 'auto-test-kept-...' on 2026-12-07 with
+  `PUT /cabinets/{id} {name:{ar,en}, archiveTemplateId, isPublicArchive}` and `PUT /templates/{id} {name:{ar,en}}`; a
+  name another folder of the same parent already has answers 409 "يوجد عنصر بنفس الاسم بالفعل."
+- Clean-up of 2026-12-07 (all `auto-test-` leftovers): users 7 of 7 removed; folders 4 of 52, archive templates 0 of 24,
+  address book 30 of 348 - the rest are still pointed at by documents (the server keeps a folder or template that held a
+  document, and an entry named in a correspondence other users keep).
+- Renamed 2026-12-09 (the person asked): every `auto-test-` address book entry (318), archive folder (48) and template (24)
+  left on the server now has a real Arabic sports-club name (clubs, youth centres, academies, federations, people; folders
+  'أرشيف نشاط <لعبة> 2026' with its 'قالب أرشفة مراسلات نشاط <لعبة>'). An entry is renamed with `PUT /addressbook/{id}
+  {addressBookEntryId, parentId, name, email, addressBookTypeId, isManager, isPerson}` (answers 200; parent, type and
+  children are kept). The 115 persons' e-mails became firstname.lastname@example.com (same PUT); 'QA auto-test explorer'
+  (520) became 'أحمد مختار'. Their linked users keep their 'auto-test-' names: all 115 are closed (deleted) and
+  `PUT /users/{id}` answers 404 'لم يتم العثور على المستخدم.' for a closed user.
+- **Bug (reproduced 2026-12-09):** a folder that has EVER held a document can never be deleted. A new empty folder is deleted
+  (DELETE /cabinets/{id} 200); a folder whose only document is removed - DELETE /archive/{id}, then DELETE
+  /correspondence/{id}, then /purge (GET answers 404, the tree's documentCount is 0) - still answers 400 'لا يمكن حذف المجلد
+  لاحتوائه على مجلدات فرعية أو مستندات.' The server's check counts removed documents too. Proof folder: 845 'تجربة حذف مجلد
+  بعد مستند /1'. This is why 48 empty former test folders stay.
+- 'التقارير' (December 2026): four reports only - 'سجل الوارد', 'سجل الصادر', 'معدل التشغيل', 'مؤشرات الأداء' (no longer
+  'تتبّع مسار المستند' or 'نشاط المستخدم'); 'معاينة' shows the PDF in a region 'معاينة التقرير' under the form (with its own
+  'تنزيل' and 'إغلاق'). Files: daily-incoming / daily-outgoing / operating-ratio / manager-kpi-<from YYYYMMDD>.pdf|xlsx|docx.
+  The Excel of a register report: row 1 'الفترة', row 2 'عدد المستندات', row 4 the header (م, رقم المستند, تاريخ المستند,
+  تاريخ الفهرسة, نوع المستند, المرسل, الموضوع), then one row per record (the period is the indexing date).
 - Role templates: the server stores two hidden permissions with every template, `mailbox:actions-explicit` and
   `register:actions-explicit`; the dialog never shows them. The dialog lists 35 permissions (see the catalogue above),
   so TC124 (ACM-05-95, the sheet's 80 permissions in 13 groups) fails on the counts; saving and reopening work.
@@ -173,6 +238,13 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   "تم تسجيل المراسلة #id"; the record opens at `?focus=id` and shows the reference (e.g. 2026/79/I) instead of #id.
 - Internal mail: `/correspondence/mailbox` (search, 'غير المقروءة فقط', #mailbox-date-from/-to), compose `/correspondence/compose`
   (recipients #to). Folders are reached through the 'البحث في كل السجلات' palette ('البريد الداخلي · المسودات', ...).
+  Its folders (palette, 2026-12-14): 'الرسائل الواردة', 'الرسائل المرسلة' (was 'الرسائل الصادرة'; the sheets keep the old
+  name), 'المسودات', 'المحذوفات'.
+- Reply / reply all / forward in internal mail (seen live 2026-12-14): each opens a new draft at /correspondence/compose/<id>
+  that quotes the original ('التاريخ : …', 'من : …', 'إلى : …', 'نسخة الى : …', 'الموضوع : …' and its text). 'رد': 'إلى' = the
+  sender, subject 'رد : <subject>'. 'رد على الجميع': 'إلى' = the sender, the other recipients in 'نسخة' (#cc), the replier left
+  out. 'إعادة إرسال' is the forward: subject 'اعادة ارسال : <subject>', the attachments kept, but 'إلى' comes filled with the
+  original sender (bug, ACM-10-09). There is no button named 'تحويل' or 'إعادة توجيه'.
 - Opened record: 'رد', 'رد على الجميع', 'إعادة إرسال', 'طباعة الملصق', 'حذف', 'مهمة جديدة'. Unclassified (Triage) record:
   #classify-type-<id>, 'قبول في الوارد', 'توجيه داخلي'. 'تصفية' is a dialog of radio buttons + #filter-date-from/-to.
 - Tasks dialog: #task-form-name/-description/-priority/-percent/-executer/-start/-due/-reminder, 'إنشاء'. Out of office:
@@ -197,6 +269,25 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   ("لا يصحّ أن يسبق تاريخ التذكير يوم اليوم."). Board columns are `<section aria-label="جديدة|قيد التنفيذ|مرفوضة|منتهية">`.
   An opened task is a page (/tasks?focus=<id>): 'قبول', 'رفض', 'إحالة', 'تعليق' (رفض/إحالة/تعليق stay disabled until
   'السبب أو التعليق' is filled), 'نسبة الإنجاز' + 'حفظ الإنجاز'.
+- **Tasks from a mail (checked live 2026-12-10, ACM-13-08..13):**
+  - 'مهمة جديدة' is offered on a registered record (الوارد, ...), on an **unclassified** (غير مصنّف) record that has no
+    reference yet, and on an internal mail, both for the recipient and for the sender.
+  - The screen sends `POST /tasks {documentId, name, taskPriorityId, executerUserId, startDate, dueDate, reminderDate,
+    completionPercent}` → task id. Tasks of a record: `GET /tasks?DocumentId=<id>`. A user who cannot see the mail gets 404
+    ("لم يتم العثور على المستند.") when making a task on it. There is no limit on how many tasks one mail can have.
+  - An opened mail or record has an 'المهام' section: '<n> مفتوحة من <n>', 'فتح لوحة المهام', 'مهمة جديدة', one line per
+    task (name, assignee, 'الاستحقاق <date>', status).
+  - A task made from a registered record shows 'المراسلة: <reference>' as a link that opens the record. **A task made from
+    an internal mail shows no mail at all**, and an assignee who is not a recipient gets 404 on the mail (same for a
+    'سرّي' record).
+  - 'نهاية المهمة' before 'تاريخ البدء' is refused on screen ("لا يصحّ أن تسبق نهاية المهمة تاريخ البدء."); the server's
+    own message mixes English ("'Due Date' يجب أن يكون أكبر من أو يساوي ..."). **'التذكير' after 'نهاية المهمة' or before
+    'تاريخ البدء' is accepted.** A user may assign a task to themself.
+  - A record with an open task cannot be deleted: the server answers 400 "A document with an open task cannot be deleted."
+    (English), and **the screen shows nothing**: no confirmation dialog, no message, the record just stays (ACM-13-11).
+  - A mail routed with 'توجيه داخلي' to a user, with a task for that user (ACM-13-14, from a bug the team reported on
+    2026-12-10): on 2026-12-13 the task's reference opened the mail in 'المخاطبات الرسمية' for a user with access there and in
+    'البريد الداخلي' for a user without it, as expected (the bug was not seen again).
 - Address book entries named in any correspondence cannot be deleted ("السجل مستخدم فى مستندات قائمة"), so a case purges
   its correspondence before its users/persons/entities (the `cleanup` fixture is torn down before `newUser`).
 
@@ -212,4 +303,85 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   #<p>-optK-value/-ar/-en, an 'إلزامي' checkbox); 'حفظ القالب' -> `PUT /templates/{id}/fields {fields:[{archiveTemplateFieldId:0,
   fieldName, fieldLabel:{ar,en}, templateFieldDataTypeId, isRequired, orderLevel, options:[{value, translations:{ar,en},
   sortOrder}]}]}`. Types: نص(1), **كود (قائمة)(2)**, تاريخ(3), رقم صحيح(4), رقم عشري(5) - no yes/no type.
+- **Template details (December 2026, seen live 2026-12-07, ACM-04-04..09):**
+  - 'الوصف' is now **required** in 'قالب جديد' ("الوصف إلزامي"); `POST /templates` without `description` answers 400. The
+    API helper sends the name as description when none is given. 'تعديل القالب' opens #edit-template-name /
+    #edit-template-description + 'حفظ'.
+  - Each field's settings depend on its type. **نص**: 'أقصى طول' (#p-maxlen), 'نوع المدخلات' (#p-mask: بدون قناع, أرقام فقط,
+    حروف فقط, أرقام وحروف; sent as `fieldMaskId`) and, **only with 'حروف فقط'**, 'شكل البيانات' (#p-format: محتوى نصي, رقم
+    هاتف, بريد إلكتروني). **كود (قائمة)**: 'جدول القيم' (#p-lookup: بدون جدول قيم, الأقسام, الأولوية, نوع الجهة, نوع
+    الوثيقة; sent as `lookupTableName`, e.g. TaskPriority) or its own 'خيارات القائمة'. **تاريخ**: 'أقصى طول'.
+    **رقم صحيح / رقم عشري**: 'أقصى طول' and 'أقصى قيمة' (#p-maxval, `maxValue`).
+  - A list option needs 'التسمية بالعربية' and 'بالإنجليزية': without them `PUT /templates/{id}/fields` answers 400
+    ("يجب إدخال البيانات." on Options[k].Translations.Ar/En) **and the page shows no message** (bug, ACM-04-07).
+  - A field without 'التسمية' shows "التسمية إلزامي" under it.
+  - Each field has 'تحريك لأعلى' / 'تحريك لأسفل' (disabled at the ends) and 'حذف الحقل'. Deleting asks "حذف حقل الفهرسة؟"
+    and **deletes at once, not on save**, with the values archived for it. The new order is saved with 'حفظ القالب'.
+  - 'معاينة' shows the form as it will be filled: "بحد أقصى 20 حرفًا · المتوقع: حروف", "المتوقع: رقم هاتف", "بحد أقصى
+    500", the date hint "اكتب التاريخ بترتيب يوم ثم شهر ثم سنة", '*' + 'مطلوب' on required fields, 'اختر قيمة' on lists. It
+    **does not follow 'تحريك لأعلى/لأسفل' until saved** (ACM-04-09). Number boxes are inputmode numeric / decimal.
+  - The card text runs the name and counts together ("... /34410 حقول فهرسة"): read the count element on its own
+    (TemplatesPage.cardCount).
 - Users: the temporary password is in the answer of `POST /users` (value.temporaryPassword); the dialog shows the same.
+
+## December 2026 build - register form, sending by mail, body editor (seen live 2026-12-07)
+- **Register form ('إنشاء')**: 'الجهة المرسِلة' (#correspondent, internal entries only - its search sends
+  `addressBookTypeId=1`; required for 'وارد') and **'موجه إلى'** (#to, external entities; required for 'صادر'), and a
+  required **'الأرشيف' > 'المجلد'** (#compose-cabinet; each option shows the folder, then its index template). The tests
+  file a record into 'أرشيف بدون نموذج (دائم)' unless the case says otherwise; clean-ups take a record out of the archive
+  before purging it.
+- The editor's 'الخط' and 'الحجم' are native lists: their entries are options too, so a picker's options are looked up
+  with `[role="option"]` (the pickers' popups), never `getByRole('option')`.
+- **Sending an outgoing e-mail**: registering it ('إرسال') does not send it. On the record, 'إرسال بالبريد' opens
+  'إرسال بالبريد الإلكتروني' (first "جارٍ تحميل المراسَلين…", then إلى, نسخة إلى, 'المرفقات المضمّنة', 'إلغاء',
+  'إرسال البريد'), then a confirmation "إرسال هذا المستند بالبريد الإلكتروني؟" ("إلى: 1 · نسخة إلى: 0 · المرفقات: N. لا
+  يمكن استرجاع البريد بعد إرساله.") with its own 'إرسال البريد'. The sending goes through the page's live connection (no
+  plain request); `GET /correspondence/{id}/dispatches` lists it afterwards ('سجل الإرسال' on the record).
+- A record's attachments: `GET /correspondence/{id}` → attachments [{fileName, contentType, sizeBytes, ...}]; the body is
+  HTML (`body`). The record screen lists each attachment by file name.
+- **Body editor ('النص')**: تراجع, إعادة, عريض (`<b>`), مائل, تسطير, يتوسطه خط, قائمة نقطية, قائمة مرقّمة, محاذاة لليمين,
+  توسيط, محاذاة لليسار, مسح التنسيق, 6 text colours (#000000 #dc2626 #2563eb #16a34a #ea580c #7c3aed) and 5 highlights
+  (#fef08a #bbf7d0 #a5f3fc #fbcfe8 #fed7aa), 'الخط' (Tahoma, Arial, Segoe UI, Verdana, Times New Roman, Georgia, Courier
+  New) and 'الحجم' (10, 13, 16, 18, 24, 32, 48 - shown in px). All are kept after saving (ACM-07-14..20 pass).
+- **'سجل الوارد' report**: an incoming letter registered today (e.g. 2026/749/I) is not listed - not for today, not with
+  'إلى تاريخ' = tomorrow - while an outgoing one registered today is in 'سجل الصادر' (ACM-15-11 fails on it).
+- The test server often drops connections ("socket hang up", blank pages): a case that fails that way is re-run, not
+  reported as a bug.
+
+## Registry requests and folder templates (seen live 2026-12-09)
+- 'بانتظار التسجيل' = `/secretary/register?folder=RegistryRequests` ("رسائل داخلية قُدمت لتسجيل مراسلات صادرة رسمية"); the
+  API list folder name 'RegistryRequests' is refused (400) - the request is `MailboxInbox` for the API. A request opens with
+  `&request=<id>` as 'مسودة صادرة رسمية' (الموضوع, النص, نوع المستند *, ملاحظات, سري, المجلد *, إضافة مرفق, 'تسجيل الصادر',
+  'حفظ المسودة'). The first change saves a draft: `POST /registry/requests/{id}/official-draft` -> the outgoing id; an
+  attachment: `.../official-draft/attachments`. After an upload the form stops opening its folder list: open the request
+  again (the draft keeps the file). 'تسجيل الصادر' = `POST /registry/requests/{id}/finalize` -> the reference (2026/328/O),
+  then 'فتح القيد المسجل' and 'إرسال بالبريد'; the mail dialog has no 'إلى' yet ('إضافة من الجهات' adds it). Sent: the
+  record's dispatch status 'Sent' with the attachment.
+- **Suspected bug:** registering into a folder WITHOUT an index template answers `POST /correspondence/{id}/archive` 400
+  'يجب إدخال البيانات.' (CabinetTemplateMissing) - the record is registered and sent, but not filed, and the screen shows
+  no message.
+- A folder's template cannot be taken off: `PUT /cabinets/{id}` with `archiveTemplateId: null` answers 200 and keeps the
+  template (0 is refused 400). On 2026-12-09 the kept 'أرشيف الصلاحيات (دائم)' (781) was found linked to template 373 (by a
+  hand pick in 'نموذج الفهرسة', not by a test): ACM-03-12 failed because archiving into it needed index data. The ACM-03
+  set-up now links such a folder to the kept 'قالب أرشفة بحقل اختياري (دائم)' (one optional field).
+- **'توجيه داخلي' of an unclassified mail (seen live 2026-12-09):** the dialog asks 'إلى *' and 'المجلد *'. The screen then
+  sends TWO calls: `POST /registry/incoming/{id}/route` (recipients only, NO folder) -> the mail gets its number and goes
+  to 'الوارد', then `POST /correspondence/{id}/archive {cabinetId, archiveTemplateId, indexValues}`. Into a folder WITH a
+  template both answer 200 and the mail is archived. Into a folder WITHOUT a template (e.g. 'أرشيف بدون نموذج (دائم)') no
+  archive call was seen: the mail stays in 'الوارد' NOT archived, no folder, and the screen shows no message (suspected
+  bug, same as the Registry register above). A failed or lost second call (the server often answers 502) leaves the
+  same state. Other ways a not archived mail is in 'الوارد': made by the API (tests' `sendCorrespondence`), or older.
+- Actions of an opened 'الوارد' record depend on its archive state: archived -> only 'طباعة الملصق', 'حذف'; NOT archived ->
+  'رد', 'رد على الجميع', 'إعادة إرسال' too (checked on 8 records 2026-12-09).
+- **Routing leaves nothing in the admin's internal mail (checked live 2026-12-14, #7750 routed to abdullah):** no copy is made
+  and the admin's 'البريد الداخلي' shows nothing. Builds up to 2026-12-01 did make one: classifying / registering / routing
+  a record dropped an internal-mail copy (child of the record, «من» = the original sender) into the admin's 'المرسلة' -
+  17 such old copies are still there (e.g. 6425 of 2026/568/I). Old data, not a current bug.
+  A mail made **inside ACM by the admin** is different (seen live 2026-12-14 with an API-made unclassified mail): it has a
+  copy in the admin's 'المرسلة' from the start («من» Admin → «السجل»), and routing it adds another («من» Admin → the
+  recipient). The second copy is a bug (the person's decision 2026-12-14, ACM-08-40); ACM-08-39 uses a real e-mail from
+  the test inbox.
+- **'توجيه داخلي' to a person with no linked account (seen live 2026-12-09, 'باسم عبد الله' #8500, 'غير مرتبط بحساب'):** the 'إلى'
+  picker offers him, but the route answers HTTP 200 `{"status":"BadRequest","errorMessage":"Choose an active internal
+  recipient.","target":"Recipients"}`. The screen only shows the toast 'يرجى تصحيح الحقول المميزة.' (English reason not
+  shown, no field marked) and the dialog stays open. Routing needs a person linked to an active user ('ربط بحساب').

@@ -34,7 +34,8 @@ export class MailIntakePage extends BasePage {
 
   async open(): Promise<void> {
     await this.visit('/secretary/settings');
-    await expect(this.ledgerOutcome).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    // The page is ready when 'استقبال البريد' shows (the intake log section is gone from the screen since 2026-12-07)
+    await expect(this.page.getByRole('heading', { name: 'استقبال البريد' })).toBeVisible({ timeout: acmTimeouts.pageLoad });
   }
 
   /** 'مزامنة الآن'; returns the server's answer status. */
@@ -64,7 +65,7 @@ export class MailIntakePage extends BasePage {
 
   /** The cards of the receiving mailboxes. */
   mailboxCards(): Locator {
-    return this.page.locator('main div').filter({ has: this.page.getByRole('switch', { name: 'الاستقبال من هذا الصندوق' }) }).filter({ has: this.page.getByRole('button', { name: 'عناوين السبام' }) });
+    return this.page.locator('main div').filter({ has: this.page.getByRole('switch', { name: 'الاستقبال من هذا الصندوق' }) }).filter({ has: this.page.getByRole('button', { name: /^(عناوين السبام|العناوين المحظورة)$/ }) });
   }
 
   /** The intake log's 'النتيجة' values. */

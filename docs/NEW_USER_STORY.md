@@ -121,7 +121,7 @@ for limits by trial any more. A back-office form needs no page object of its own
      other required field) in `asSetup(...)`. It is retried
      with panel recovery, and if it still cannot be done the case shows **blocked**, not failed.
    - **one clear check** that is what the `Then` sentence says, with the message matched leniently (regex of the real wording)
-   - **only its own data**, named `auto-test-...`, and removed afterwards
+   - **only its own data**, named `auto-test-...` (ACM: Arabic Hawar club names ending ' /<case number>', see CLAUDE.md), and removed afterwards
 8. Do not retry or loosen the checks themselves: a retried check hides a real bug.
    Guard ids read from the address after a save (never take the parent node's id by mistake).
 

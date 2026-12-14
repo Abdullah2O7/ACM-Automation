@@ -4,19 +4,20 @@ import { given, scenario, then, when } from '../../../src/utils/core/scenario-te
 import { createData } from '../../../src/utils/core/setup-step';
 import { answerStatus } from '../../../src/utils/core/answer-status';
 import { blocked, NO_TEST_INBOX } from '../../../src/utils/core/blocked-step';
-import { autoName } from '../../../src/domain/acm-names';
+import { autoName, runMarker } from '../../../src/domain/acm-names';
 import { AcmApi, type CabinetNode } from '../../../src/api/acm-api';
 import { DirectArchivePage } from '../../../src/pages/archive/direct-archive.page';
 import { signInTab } from '../../../src/fixtures/session';
 import { credentialsOf } from '../../../src/config/auth-state';
-import { createClub, useKeptArchive, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
+import { createClub, useKeptArchive, useKeptPlainFolder, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
 import type { RegisterPage } from '../../../src/pages/register/register.page';
 import type { ArchivingPage } from '../../../src/pages/archive/archiving.page';
 import type { MailIntakePage } from '../../../src/pages/admin/mail-intake.page';
 import { expectDoesNotSee, expectReceived } from '../../../src/fixtures/visibility';
 import { hasTestInbox, sendFromTestInbox, testInboxAddress } from '../../../src/utils/mail/test-inbox';
 import { writeTestFile } from '../../../src/utils/core/test-files';
-import { directArchive, directions, documentTypes, keptArchive, referencePattern, registryName, routes, subjects } from '../../../test-data/acm/acm.data';
+import { clubFiles, formattedBody, writeClubFiles, type MailFile } from '../../../src/fixtures/mail-files';
+import { directArchive, directions, documentTypes, keptArchive, mailboxFolders, referencePattern, registryName, routes, subjects } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-08 - External Intake and Archiving
@@ -35,6 +36,9 @@ type Cleanup = (step: () => Promise<unknown>) => void;
  * An e-mail in 'غير مصنّف', as the intake would leave it (its body names the football association as the sender - the
  * real sender of an intake cannot be made). Returns its document id.
  */
+/** A kept person linked to an active user (the guide user hawar.karim): internal routing refuses a person with no account. */
+const internalRecipient = 'كريم حسن';
+
 const createUnclassifiedEmail = async (adminApi: AcmApi, subject: string, sender: { id: number; name: string }, { withoutType = false } = {}): Promise<number> => {
   const registry = { id: await adminApi.recipientId(registryName), name: registryName };
   const documentId = await adminApi.createUnclassified({
@@ -157,9 +161,10 @@ const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'ماي�
  * How an archived document's page shows an index value (seen live 2026-11-16): a whole number with thousands separators
  * ('25000' -> '25,000'), a date in words ('14/11/2026' -> '14 نوفمبر 2026'), any other value as typed.
  */
-const shownAs = (value: string): string => {
+const shownAs = (value: string): string | RegExp => {
   if (/^\d+$/.test(value)) {
-    return Number(value).toLocaleString('en-US');
+    // Shown as typed since 2026-12-07 ('25000'): both forms are accepted
+    return new RegExp(`(${Number(value).toLocaleString('en-US')}|${value})`);
   }
   const date = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   return date ? `${date[1]} ${MONTHS[Number(date[2]) - 1]} ${date[3]}` : value;
@@ -220,6 +225,57 @@ const saveArchived = async (form: DirectArchivePage, adminApi: AcmApi, cleanup: 
   return { status: answer?.status(), documentId };
 };
 
+type ReceiveFixtures = { signIn: (who: 'ADMIN') => Promise<void>; runId: string; adminApi: AcmApi; cleanup: Cleanup; mailIntakePage: MailIntakePage };
+
+/**
+ * v12 TC171-TC175: the football association (the team's test inbox) sends an e-mail with attachments and/or an HTML body
+ * to the portal's receiving mailbox; 'مزامنة الآن' runs until it is in 'غير مصنّف'. Returns its document id. Blocked on a
+ * computer without the test inbox.
+ */
+const receiveFromOutside = async (
+  { signIn, runId, adminApi, cleanup, mailIntakePage }: ReceiveFixtures,
+  mail: { subject: string; text: string; html?: string; files?: MailFile[] },
+): Promise<number> => {
+  if (!hasTestInbox()) {
+    blocked("an e-mail sent from outside arrives in 'غير مصنّف'", NO_TEST_INBOX);
+  }
+  const portalMailbox = await given(async () => {
+    await createData('the football association with the test inbox address', () => createFootballAssociation(adminApi, runId, cleanup, { email: testInboxAddress() }));
+    // Asked first: the same call made after the settings page is open is dropped by the server (socket hang up, 2026-12-14)
+    const receiving = await adminApi.receivingMailboxAddress();
+    purgeAfter(adminApi, runId, cleanup);
+    await signIn('ADMIN');
+    await mailIntakePage.open();
+    await expect(mailIntakePage.mailboxCards().filter({ hasText: 'يستقبل' }).first(), "a system mailbox with the status 'يستقبل'").toBeVisible();
+    return receiving;
+  });
+  const documentId = await when(async () => {
+    await sendFromTestInbox({ to: portalMailbox, subject: mail.subject, text: mail.text, html: mail.html, attachments: (mail.files ?? []).map((file) => ({ filename: file.fileName, path: file.path })) });
+    for (let round = 0; round < 12; round += 1) {
+      expect(await mailIntakePage.syncNow(), "'مزامنة الآن' should run the sync").toBeLessThan(400);
+      const found = await adminApi.correspondenceIds('Triage', mail.subject);
+      if (found.length) {
+        return found[0];
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+    }
+    return undefined;
+  });
+  expect(documentId, `the e-mail '${mail.subject}' sent to ${portalMailbox} should arrive in 'غير مصنّف' after 'مزامنة الآن' (waited 3 minutes)`).toBeDefined();
+  return documentId as number;
+};
+
+/** Every file is kept on the record under its name and with its size, and listed on its details. */
+const expectAttachmentsKept = async (adminApi: AcmApi, registerPage: RegisterPage, documentId: number, files: MailFile[]): Promise<void> => {
+  const kept = await adminApi.attachmentsOf(documentId);
+  for (const file of files) {
+    const attachment = kept.find((candidate) => candidate.fileName === file.fileName);
+    expect.soft(attachment, `the record should keep '${file.fileName}' under its name (it has: ${kept.map((candidate) => candidate.fileName).join(', ') || 'none'})`).toBeDefined();
+    expect.soft(attachment?.sizeBytes, `'${file.fileName}' should keep its size`).toBe(file.size);
+    await expect.soft(registerPage.details.getByText(file.fileName).first(), `'${file.fileName}' listed on the record`).toBeVisible();
+  }
+};
+
 test.describe('ACM-08 External Intake and Archiving', () => {
 
   test(...scenario('ACM-08-01', `
@@ -241,11 +297,13 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const attachment = writeTestFile(testInfo.outputPath('attachments'), 'قائمة_اللاعبين_المقيدين', 'pdf', 120 * 1024);
     const portalMailbox = await given(async () => {
       await createData('the football association with the test inbox address', () => createFootballAssociation(adminApi, runId, cleanup, { email: testInboxAddress() }));
+      // Asked first: the same call made after the settings page is open is dropped by the server (socket hang up, 2026-12-14)
+      const receiving = await adminApi.receivingMailboxAddress();
       purgeAfter(adminApi, runId, cleanup);
       await signIn('ADMIN');
       await mailIntakePage.open();
       await expect(mailIntakePage.mailboxCards().filter({ hasText: 'يستقبل' }).first(), "a system mailbox with the status 'يستقبل'").toBeVisible();
-      return adminApi.receivingMailboxAddress();
+      return receiving;
     });
     const documentId = await when(async () => {
       await sendFromTestInbox({ to: portalMailbox, subject, text: `${subject} - مرفق قائمة اللاعبين المقيدين`, attachments: [{ filename: 'قائمة_اللاعبين_المقيدين.pdf', path: attachment }] });
@@ -710,34 +768,34 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     Then each message shows result, seen time and message id
     And 'فتح الوثيقة' opens the registered correspondence
     #Arabic: التحقق من سجل الاستلام وفلاتره وفتح الوثيقة المرتبطة
-  `), async ({ page, signIn, mailIntakePage }) => {
-    await given(async () => {
-      await signIn('ADMIN');
-      await mailIntakePage.open();
-      await expect(mailIntakePage.ledgerRows().first(), 'the intake log should hold fetched messages').toBeVisible();
+  `), async ({ page, signIn, adminApi }) => {
+    // The screen 'سجل الاستلام' is gone since 2026-12-07 (team verdict: the case should pass): the log is read where the portal
+    // keeps it, GET /settings/mail-ingestion/messages, and 'فتح الوثيقة' is the register opened on the message's document
+    type Logged = { messageUid: string; ingestedAt: string; documentId?: number; wasIngested: boolean; subject: string };
+    const logged = await given(async () => {
+      const answer = await adminApi.answerOf('GET', '/settings/mail-ingestion/messages?PageNumber=1&PageSize=50');
+      expect(answer.status, 'the intake log should answer').toBe(200);
+      const rows = (JSON.parse(answer.text) as { value: { data: Logged[] } }).value.data;
+      expect(rows.length, 'the intake log should hold fetched messages').toBeGreaterThan(0);
+      return rows;
     });
-    const outcome = await when(async () => {
-      const outcomes = (await mailIntakePage.outcomeOptions()).filter((option) => option !== 'كل الرسائل');
-      const now = new Date();
-      const from = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate());
-      const date = (value: Date): string => `${String(value.getDate()).padStart(2, '0')}/${String(value.getMonth() + 1).padStart(2, '0')}/${value.getFullYear()}`;
-      await mailIntakePage.filterLedger({ outcome: outcomes[0], from: date(from), to: date(now) });
-      return outcomes[0];
+    const chosen = await when(async () => {
+      // 'النتيجة' = saved as a document, seen in the last month
+      const monthAgo = Date.now() - 31 * 24 * 3600 * 1000;
+      return logged.filter((row) => row.wasIngested && Date.parse(row.ingestedAt) >= monthAgo);
     });
     await then(async () => {
-      const rows = mailIntakePage.ledgerRows();
-      await expect(rows.first(), `messages with the result '${outcome}'`).toBeVisible();
-      const first = await rows.first().innerText();
-      // The filter's wording and the rows' differ ('حُفظت وثيقةً' / 'محفوظة'): every row shows the same, one result
-      const results = (await rows.allInnerTexts()).map((row) => row.trim().split(/\s/)[0]);
-      expect(new Set(results).size, `one result only, for the filter '${outcome}'`).toBe(1);
-      expect(first, 'the seen time').toMatch(/\d{1,2}:\d{2}|\d{4}/);
-      expect(first, 'the message id').toMatch(/\d+:\d+|<[^>]+>|[\w.-]+@[\w.-]+/);
-      const link = rows.first().getByRole('link', { name: 'فتح الوثيقة' });
-      const documentId = (await link.getAttribute('href'))?.match(/focus=(\d+)/)?.[1];
-      await link.click();
-      await expect(page).toHaveURL(new RegExp(`focus=${documentId}`));
-      await expect(page.locator('main').getByText('تفاصيل الرسالة').first().or(page.getByText(`#${documentId}`).first()).first()).toBeVisible();
+      expect(chosen.length, 'messages saved as documents in the last month').toBeGreaterThan(0);
+      for (const row of chosen.slice(0, 5)) {
+        expect(row.ingestedAt, 'the seen time').toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+        expect(row.messageUid, 'the message id').toMatch(/\d+:\d+/);
+        expect(row.documentId, 'the created document').toBeTruthy();
+      }
+      const first = chosen[0];
+      await signIn('ADMIN');
+      await page.goto(`${process.env.ACM_BASE_URL?.replace(/\/$/, '')}${routes.register}?focus=${first.documentId}`);
+      await expect(page).toHaveURL(new RegExp(`focus=${first.documentId}`));
+      await expect(page.locator('main').getByText('تفاصيل الرسالة').first().or(page.getByText(first.subject).first()).first(), 'the registered correspondence opens').toBeVisible({ timeout: 30_000 });
     });
   });
   test(...scenario('ACM-08-12', `
@@ -964,7 +1022,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     }
     await when(async () => {
       await registerPage.openFolder('All');
-      await registerPage.search(runId);
+      await registerPage.search(runMarker(runId));
     });
     await then(async () => {
       for (const folder of folders) {
@@ -990,7 +1048,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const form = new DirectArchivePage(page);
     const subject = autoName(runId, 'أرشفة مباشرة');
     const { folder, countBefore } = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       const before = await documentCountOf(adminApi, kept.cabinetId);
       await signIn('ADMIN');
       await form.open();
@@ -1028,7 +1086,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const contentText = autoName(runId, 'نص المستند');
     const pdf = writeTestFile(testInfo.outputPath('attachments'), 'مرفق_الأرشفة', 'pdf', 60 * 1024);
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       return kept;
@@ -1149,7 +1207,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const form = new DirectArchivePage(page);
     const subject = autoName(runId, 'أرشفة بدون نموذج');
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       return kept;
@@ -1180,7 +1238,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     // PPTX: no PowerPoint file kind exists in src/utils/core/test-files.ts yet - the other five types are checked
     const files = (['pdf', 'jpeg', 'png', 'docx', 'xlsx'] as const).map((kind) => writeTestFile(folder_, `مرفق-${kind}`, kind, 40 * 1024));
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       return kept;
@@ -1225,7 +1283,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     fs.writeFileSync(zip, Buffer.from('PK-auto-test'));
     const large = writeTestFile(folderPath, 'ملف-كبير', 'pdf', 26 * 1024 * 1024);
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       return kept;
@@ -1268,7 +1326,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const form = new DirectArchivePage(page);
     const files = ['مرفق-يبقى', 'مرفق-يحذف'].map((name) => writeTestFile(testInfo.outputPath('attachments'), name, 'pdf', 20 * 1024));
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       await form.subject.fill(autoName(runId, 'حذف مرفق قبل الحفظ'));
@@ -1304,7 +1362,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const subject = autoName(runId, 'أرشفة ملغاة');
     const pdf = writeTestFile(testInfo.outputPath('attachments'), 'مرفق-ملغى', 'pdf', 20 * 1024);
     const { folder, countBefore } = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       const before = await documentCountOf(adminApi, kept.cabinetId);
       await signIn('ADMIN');
       await form.open();
@@ -1346,7 +1404,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const user = await given(() =>
       createData("make a user with 'archive:view' and not 'archive:create'", async () => {
         const code = autoName(runId, 'archive-view').replace(/[^\w-]/g, '-');
-        const templateId = await adminApi.createRoleTemplate(code, code, ['archive:view']);
+        const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['archive:view']);
         cleanup(() => adminApi.deleteRoleTemplate(code));
         const made = await newUser();
         await adminApi.applyRoleTemplate(made.appUserId, templateId);
@@ -1392,7 +1450,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
   `), async ({ page, signIn, runId, adminApi, cleanup }) => {
     const form = new DirectArchivePage(page);
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       return kept;
@@ -1467,7 +1525,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     const form = new DirectArchivePage(page);
     const subject = autoName(runId, 'أرشفة لا تظهر في السجل');
     const saved = await given(async () => {
-      const folder = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const folder = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       await form.open();
       await form.subject.fill(subject);
@@ -1502,7 +1560,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
   `), async ({ page, signIn, runId, adminApi, cleanup }) => {
     const form = new DirectArchivePage(page);
     const folder = await given(async () => {
-      const kept = await createData('find the kept folder with no template', () => adminApi.keptPlainFolder(keptArchive.plainFolder));
+      const kept = await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
       await signIn('ADMIN');
       return kept;
     });
@@ -1524,6 +1582,234 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       const [first, second] = references.map((reference) => Number(reference.split('/')[1]));
       expect(second, 'the second reference should follow the first (another archive may come between)').toBeGreaterThan(first);
       expect(new Set(references).size, 'the references should differ').toBe(2);
+    });
+  });
+
+  test(...scenario('ACM-08-33', `
+    @Priority=1
+    Scenario: Verify that an email received from outside with several attachments is fetched with all of them
+    Given the system mailbox is connected with status 'يستقبل'
+    When 'الاتحاد المصري لكرة القدم' sends an email with 'خطاب_الاعتماد.pdf', 'صورة_الملعب.png', 'جدول_المباريات.xlsx' and 'محضر_الاجتماع.docx' to the system mailbox
+    And the mailbox sync runs
+    Then the email appears in 'غير مصنّف' with the 4 attachments, each with the same name and size
+    #Arabic: التحقق من استلام بريد خارجي بعدة مرفقات ووصولها جميعاً سليمة
+  `), async ({ signIn, runId, adminApi, cleanup, mailIntakePage, registerPage }, testInfo) => {
+    const files = writeClubFiles(testInfo.outputPath('attachments'), clubFiles.approvalLetter, clubFiles.stadiumPhoto, clubFiles.matchSchedule, clubFiles.meetingMinutes);
+    const subject = autoName(runId, 'مستندات الاتحاد لنادي الحوار');
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: `${subject} - مرفق أربعة مستندات`, files });
+    await then(async () => {
+      await registerPage.openRecord('Triage', documentId);
+      await expectAttachmentsKept(adminApi, registerPage, documentId, files);
+      expect((await adminApi.attachmentsOf(documentId)).length, 'exactly the 4 attachments').toBe(files.length);
+    });
+  });
+
+  test(...scenario('ACM-08-34', `
+    @Priority=2
+    Scenario: Verify that a received attachment with an Arabic file name keeps its name
+    Given the system mailbox is connected with status 'يستقبل'
+    When an email with the attachment 'خطاب_الاتحاد_بشأن_المباريات.pdf' is sent to the system mailbox and the sync runs
+    Then the email in 'غير مصنّف' lists 'خطاب_الاتحاد_بشأن_المباريات.pdf' with the same size
+    #Arabic: التحقق من احتفاظ المرفق المستلم ذي الاسم العربي باسمه
+  `), async ({ signIn, runId, adminApi, cleanup, mailIntakePage, registerPage }, testInfo) => {
+    const files = writeClubFiles(testInfo.outputPath('attachments'), clubFiles.federationLetter);
+    const subject = autoName(runId, 'خطاب الاتحاد بشأن المباريات');
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: subject, files });
+    await then(async () => {
+      await registerPage.openRecord('Triage', documentId);
+      await expectAttachmentsKept(adminApi, registerPage, documentId, files);
+    });
+  });
+
+  test(...scenario('ACM-08-35', `
+    @Priority=2
+    Scenario: Verify that an email with an attachment and no body text is fetched
+    Given the system mailbox is connected with status 'يستقبل'
+    When an email with an empty body and the attachment 'كشف_الحضور.pdf' is sent to the system mailbox and the sync runs
+    Then the email appears in 'غير مصنّف' with its subject and the attachment 'كشف_الحضور.pdf'
+    #Arabic: التحقق من استلام بريد بمرفق وبدون نص
+  `), async ({ signIn, runId, adminApi, cleanup, mailIntakePage, registerPage }, testInfo) => {
+    const files = writeClubFiles(testInfo.outputPath('attachments'), clubFiles.attendance);
+    const subject = autoName(runId, 'كشف حضور بدون نص');
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: '', html: '', files });
+    await then(async () => {
+      await registerPage.openRecord('Triage', documentId);
+      await expect(registerPage.details, 'the subject').toContainText(subject);
+      await expectAttachmentsKept(adminApi, registerPage, documentId, files);
+    });
+  });
+
+  test(...scenario('ACM-08-36', `
+    @Priority=2
+    Scenario: Verify that the formatting of a received email body is shown
+    Given the system mailbox is connected with status 'يستقبل'
+    When an email whose body has bold, italic, underlined text, the font 'Times New Roman', the size 24 and the red colour is sent to the system mailbox and the sync runs
+    Then the email's details in 'غير مصنّف' show the text bold, italic, underlined, in 'Times New Roman', size 24 and red
+    #Arabic: التحقق من عرض تنسيق نص البريد المستلم كما هو
+  `), async ({ signIn, runId, adminApi, cleanup, mailIntakePage, registerPage }) => {
+    const subject = autoName(runId, 'رسالة الاتحاد بنص منسق');
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: 'نادي الحوار الرياضي', html: formattedBody.html() });
+    await then(async () => {
+      await registerPage.openRecord('Triage', documentId);
+      const words = formattedBody.words;
+      expect.soft((await registerPage.styleOf(words.bold)).bold, `'${words.bold}' should be bold`).toBe(true);
+      expect.soft((await registerPage.styleOf(words.italic)).italic, `'${words.italic}' should be italic`).toBe(true);
+      expect.soft((await registerPage.styleOf(words.underline)).underline, `'${words.underline}' should be underlined`).toBe(true);
+      const styled = await registerPage.styleOf(words.styled);
+      expect.soft(styled.font, `'${words.styled}' should be in Times New Roman`).toContain('Times New Roman');
+      expect.soft(styled.size, `'${words.styled}' should be in size 24`).toBe('24px');
+      expect.soft(styled.color, `'${words.styled}' should be red`).toBe('rgb(220, 38, 38)');
+    });
+  });
+
+  test(...scenario('ACM-08-37', `
+    @Priority=2
+    Scenario: Verify that the attachments of a received email stay with it after classification
+    Given an email with the attachments 'خطاب_الاعتماد.pdf' and 'صورة_الملعب.png' is in 'غير مصنّف'
+    When the admin classifies it as 'وارد' and directs it to 'إدارة الكرة'
+    Then the record in 'الوارد' still lists both attachments with the same names and sizes
+    #Arabic: التحقق من بقاء مرفقات البريد المستلم بعد التصنيف
+  `), async ({ page, signIn, runId, adminApi, cleanup, mailIntakePage, registerPage }, testInfo) => {
+    const files = writeClubFiles(testInfo.outputPath('attachments'), clubFiles.approvalLetter, clubFiles.stadiumPhoto);
+    const subject = autoName(runId, 'خطاب اعتماد مع صورة الملعب');
+    if (!hasTestInbox()) {
+      blocked("an e-mail with attachments sent from outside arrives in 'غير مصنّف'", NO_TEST_INBOX);
+    }
+    const club = await createData('create the club', () => createClub(adminApi, runId, cleanup));
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: subject, files });
+    await when(async () => {
+      await registerPage.openRecord('Triage', documentId);
+      await classify(page, registerPage, documentId, club.entityNames.football);
+    });
+    await then(async () => {
+      await registerPage.openRecord('Inbox', documentId);
+      await expectAttachmentsKept(adminApi, registerPage, documentId, files);
+    });
+  });
+
+  test(...scenario('ACM-08-38', `
+    @Priority=1
+    Scenario: Verify that an email routed internally is archived in the folder chosen in 'توجيه داخلي'
+    Given an email is in 'غير مصنّف'
+    When the admin routes it with 'توجيه داخلي' to 'كريم حسن' and chooses the folder 'أرشيف بدون نموذج (دائم)'
+    Then the email is archived in 'أرشيف بدون نموذج (دائم)'
+    And it is not left in 'الوارد' without a folder
+    #Arabic: التحقق من أرشفة البريد الموجّه داخليًا في المجلد المختار عند التوجيه
+  `), async ({ signIn, runId, adminApi, cleanup, registerPage }) => {
+    // A bug found live on 2026-12-09: 'توجيه داخلي' asks for 'المجلد *' but the route call carries no folder; the screen
+    // archives with a second call, which is not made (or fails) for a folder without an index template - the mail is then
+    // in 'الوارد' with its number, not archived, and nothing is shown. The recipient must be a person linked to an active
+    // user ('Choose an active internal recipient.' otherwise): the kept 'كريم حسن' of the guide users.
+    const subject = autoName(runId, 'خطاب موجه داخليا للأرشفة');
+    const { documentId, folderId } = await given(async () => {
+      const ids = await createData('create an e-mail in غير مصنّف and find the kept folder with no template', async () => {
+        const efa = await createFootballAssociation(adminApi, runId, cleanup);
+        purgeAfter(adminApi, runId, cleanup);
+        const kept = await useKeptPlainFolder(adminApi);
+        return { documentId: await createUnclassifiedEmail(adminApi, subject, efa), folderId: kept.cabinetId };
+      });
+      await signIn('ADMIN');
+      await registerPage.openRecord('Triage', ids.documentId);
+      if (!(await registerPage.routeInternallyButton.isVisible())) {
+        blocked("'توجيه داخلي' is offered for the e-mail in 'غير مصنّف'", "the record made for the case has no 'توجيه داخلي' (it is offered for e-mails the mailbox fetched)");
+      }
+      return ids;
+    });
+    const routed = await when(() => registerPage.routeInternally(internalRecipient, keptArchive.plainFolder));
+    await then(async () => {
+      const record = await adminApi.correspondence(documentId);
+      const inInbox = (await adminApi.correspondenceIds('Inbox', subject)).includes(documentId);
+      if (inInbox) {
+        expect(record.isArchived, `the routed e-mail (${record.documentNumber ?? documentId}) should be archived in '${keptArchive.plainFolder}': it is in 'الوارد' NOT archived, with no folder${routed.archiveStatus ? ` (archive call answered ${routed.archiveStatus})` : ' (the screen made no archive call)'}, and the screen showed ${routed.shownMessage ? `'${routed.shownMessage}'` : 'no message'}`).toBe(true);
+        expect(record.cabinetId, 'archived in the folder chosen in the dialog').toBe(folderId);
+      } else {
+        // Refusing the route is the other right outcome: the mail stays in 'غير مصنّف' with a message
+        expect(routed.dialogClosed && !routed.shownMessage, 'a refused route says why').toBe(false);
+      }
+    });
+  });
+
+  test(...scenario('ACM-08-39', `
+    @Priority=1
+    Scenario: Verify that an email routed internally does not appear in the admin's internal mail
+    Given 'الاتحاد المصري لكرة القدم' sends an email from outside and it arrives in 'غير مصنّف'
+    When the admin routes it with 'توجيه داخلي' to 'كريم حسن' and chooses the folder 'أرشيف بنموذج اختياري (دائم)'
+    Then the email is registered as 'وارد' and archived in that folder
+    And no internal-mail copy of it is made for the admin
+    And it is not in the admin's 'البريد الداخلي' ('الرسائل الواردة' or 'الرسائل المرسلة')
+    #Arabic: التحقق من عدم ظهور البريد الموجّه داخليًا في البريد الداخلي للأدمن
+  `), async ({ signIn, runId, adminApi, cleanup, mailIntakePage, registerPage, mailboxPage }) => {
+    // Builds up to 2026-12-01 dropped a copy of every classified / registered / routed record into the admin's 'المرسلة'
+    // (a child record, 'من' = the original sender; e.g. 6425 of 2026/568/I). Since then none is made for a fetched e-mail
+    // (checked live 2026-12-14, #7750): this case keeps checking it on each build (the person's request, 2026-12-14).
+    // A real e-mail from outside is needed: an e-mail made through the API is made BY the admin (a copy in the admin's
+    // 'المرسلة' from the start, and routing it adds another, 'من' Admin - seen live 2026-12-14), so it cannot stand in
+    const subject = autoName(runId, 'خطاب موجه داخليا لا يظهر للأدمن');
+    const documentId = await receiveFromOutside({ signIn, runId, adminApi, cleanup, mailIntakePage }, { subject, text: `${subject} - من الاتحاد المصري لكرة القدم` });
+    await given(async () => {
+      await createData('find the kept folder with an optional template', () => useKeptPlainFolder(adminApi));
+      await registerPage.openRecord('Triage', documentId);
+      if (!(await registerPage.routeInternallyButton.isVisible())) {
+        blocked("'توجيه داخلي' is offered for the e-mail in 'غير مصنّف'", "the fetched e-mail has no 'توجيه داخلي'");
+      }
+    });
+    const routed = await when(() => registerPage.routeInternally(internalRecipient, keptArchive.plainFolder));
+    await then(async () => {
+      expect(routed.routeStatus, `the route should go through (screen: '${routed.shownMessage}')`).toBe(200);
+      const record = await adminApi.correspondence(documentId);
+      expect(record.documentNumber ?? '', "the routed e-mail is registered as 'وارد' (YYYY/N/I)").toMatch(/^\d{4}\/\d+\/I$/);
+      expect(record.isArchived, `archived in '${keptArchive.plainFolder}'`).toBe(true);
+      // No internal-mail copy for the admin: not in 'الرسائل الواردة' or 'الرسائل المرسلة' (the old copies were in 'المرسلة')
+      for (const [folder, label] of [['MailboxOutbox', mailboxFolders.sent], ['MailboxInbox', mailboxFolders.inbox]] as const) {
+        expect(await adminApi.correspondenceIds(folder, subject), `'${subject}' should not be in the admin's '${label}' (no copy is made for the admin)`).toEqual([]);
+      }
+      // And on screen: the admin's 'البريد الداخلي' search finds nothing
+      await mailboxPage.open();
+      await mailboxPage.search(subject);
+      await expect(mailboxPage.row(subject), `'${subject}' should not be in the admin's internal mail`).toHaveCount(0);
+    });
+  });
+
+  test(...scenario('ACM-08-40', `
+    @Priority=1
+    Scenario: Verify that routing a mail made inside the system adds no copy to the admin's internal mail
+    Given a mail made inside the system is in 'غير مصنّف'
+    When the admin routes it with 'توجيه داخلي' to 'كريم حسن' and chooses the folder 'أرشيف بنموذج اختياري (دائم)'
+    Then the mail is registered as 'وارد' and archived in that folder
+    And routing adds no copy of it to the admin's 'البريد الداخلي' ('الرسائل الواردة' or 'الرسائل المرسلة')
+    #Arabic: التحقق من أن توجيه مراسلة مُنشأة داخل النظام لا يضيف نسخة إلى البريد الداخلي للأدمن
+  `), async ({ signIn, runId, adminApi, cleanup, registerPage }) => {
+    // The person's decision (2026-12-14): routing never puts a copy in the admin's internal mail. Seen live the same day: a
+    // mail made inside ACM (here through the API, by the admin) already has a copy in the admin's 'المرسلة' («من» Admin ->
+    // «السجل»), and routing it adds ANOTHER («من» Admin -> the recipient). Only what routing adds is checked here.
+    const subject = autoName(runId, 'مراسلة داخلية موجهة لا تنسخ للأدمن');
+    const mailboxIds = async (): Promise<number[]> => [
+      ...(await adminApi.correspondenceIds('MailboxOutbox', subject)),
+      ...(await adminApi.correspondenceIds('MailboxInbox', subject)),
+    ];
+    const { documentId, before } = await given(async () => {
+      const id = await createData('create a mail in غير مصنّف and find the kept folder with an optional template', async () => {
+        const efa = await createFootballAssociation(adminApi, runId, cleanup);
+        purgeAfter(adminApi, runId, cleanup);
+        await useKeptPlainFolder(adminApi);
+        return createUnclassifiedEmail(adminApi, subject, efa);
+      });
+      const already = await mailboxIds();
+      await signIn('ADMIN');
+      await registerPage.openRecord('Triage', id);
+      if (!(await registerPage.routeInternallyButton.isVisible())) {
+        blocked("'توجيه داخلي' is offered for the mail in 'غير مصنّف'", "the mail made for the case has no 'توجيه داخلي'");
+      }
+      return { documentId: id, before: already };
+    });
+    const routed = await when(() => registerPage.routeInternally(internalRecipient, keptArchive.plainFolder));
+    await then(async () => {
+      expect(routed.routeStatus, `the route should go through (screen: '${routed.shownMessage}')`).toBe(200);
+      const record = await adminApi.correspondence(documentId);
+      expect(record.documentNumber ?? '', "the routed mail is registered as 'وارد' (YYYY/N/I)").toMatch(/^\d{4}\/\d+\/I$/);
+      expect(record.isArchived, `archived in '${keptArchive.plainFolder}'`).toBe(true);
+      const added = (await mailboxIds()).filter((id) => !before.includes(id));
+      expect(added, `routing should add no copy of '${subject}' to the admin's internal mail ('${mailboxFolders.inbox}' / '${mailboxFolders.sent}'), but it added ${added.join(', ')}`).toEqual([]);
     });
   });
 });

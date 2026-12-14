@@ -37,6 +37,16 @@ export class UsersPage extends BasePage {
   readonly fullName = this.page.locator('#user-full-name');
   readonly email = this.page.locator('#user-email');
   readonly roleSelect = this.page.locator('#user-template');
+  // Since December 2026 the dialog asks how to give permissions first ('الصلاحيات': مجموعة الصلاحيات / نسخ صلاحيات /
+  // إضافة لاحقًا, the last chosen by default); the role list shows after 'مجموعة الصلاحيات'
+  readonly permissionGroupChoice = this.page.getByRole('dialog').getByRole('radio', { name: 'مجموعة الصلاحيات' });
+
+  /** Shows 'دور المستخدم' (choosing 'مجموعة الصلاحيات' when the dialog asks how to give permissions). */
+  private async showRoleSelect(): Promise<void> {
+    if (!(await this.roleSelect.isVisible()) && (await this.permissionGroupChoice.isVisible())) {
+      await this.permissionGroupChoice.check();
+    }
+  }
   readonly twoFactorSwitch = this.page.locator('#user-two-factor');
   readonly createButton = this.page.getByRole('button', { name: 'إنشاء المستخدم' });
   readonly temporaryPasswordDialog = this.page.getByRole('dialog').filter({ hasText: 'كلمة المرور المؤقتة' });
@@ -125,6 +135,7 @@ export class UsersPage extends BasePage {
 
   /** The role templates 'دور المستخدم' offers (the picker is closed again). */
   async roleOptions(): Promise<string[]> {
+    await this.showRoleSelect();
     await this.roleSelect.click();
     // The list opens with 'بدون قالب' first and the templates as they load: wait for more than that one
     await expect.poll(() => this.page.getByRole('option').count(), { message: "the role templates of 'دور المستخدم'" }).toBeGreaterThan(1);
@@ -134,6 +145,7 @@ export class UsersPage extends BasePage {
   }
 
   async chooseRole(name: string): Promise<void> {
+    await this.showRoleSelect();
     await this.roleSelect.click();
     await this.page.getByRole('option', { name, exact: true }).first().click();
     await expect(this.roleSelect).toContainText(name);

@@ -1,7 +1,7 @@
 import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
-import { autoName } from '../../../src/domain/acm-names';
+import { autoName, runMarker } from '../../../src/domain/acm-names';
 import { createFootballAssociation } from '../../../src/fixtures/club';
 import { directions, documentTypes } from '../../../test-data/acm/acm.data';
 
@@ -82,7 +82,7 @@ test.describe('ACM-12 Register Lists and Search', () => {
       });
       await signIn('ADMIN');
       await registerPage.openFolder('Inbox');
-      await registerPage.search(runId);
+      await registerPage.search(runMarker(runId));
     });
     const ours = async (): Promise<string[]> => (await registerPage.listedSubjects()).map((row) => [...letters, fax].find((subject) => row.includes(subject)) ?? '').filter(Boolean);
 
@@ -116,7 +116,7 @@ test.describe('ACM-12 Register Lists and Search', () => {
     #Arabic: التحقق من تحديث حالة المقروء/غير المقروء والعدادات
   `), async ({ page, signIn, runId, adminApi, cleanup, registerPage, appShell }) => {
     const subject = autoName(runId, 'مراسلة غير مقروءة');
-    const unreadCount = async (): Promise<number> => toNumber((await appShell.navigation.getByRole('link', { name: /الصادر و الوارد/ }).first().innerText()).replace('الصادر و الوارد', ''));
+    const unreadCount = async (): Promise<number> => toNumber((await appShell.navigation.getByRole('link', { name: /المخاطبات الرسمية/ }).first().innerText()).replace('المخاطبات الرسمية', ''));
     const { documentId, before } = await given(async () => {
       const id = await createData('register an unread correspondence', async () => {
         const efa = await createFootballAssociation(adminApi, runId, cleanup);

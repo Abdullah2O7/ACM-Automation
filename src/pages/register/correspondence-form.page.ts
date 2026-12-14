@@ -1,8 +1,10 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
+import { keptArchive } from '../../../test-data/acm/acm.data';
 import { answerStatus } from '../../utils/core/answer-status';
 import { acmTimeouts } from '../../config/timeouts';
+import { asSetup } from '../../utils/core/setup-step';
 
 /**
  * The correspondence form, as seen on the live portal (2026-11-16). Two screens share it:
@@ -31,6 +33,8 @@ export class CorrespondenceFormPage extends BasePage {
   readonly correspondent = this.page.locator('#correspondent');
   /** The recipients of an internal message ('إلى'). */
   readonly to = this.page.locator('#to');
+  /** 'نسخة' of an internal message (opened by 'إضافة نسخة', or filled by 'رد على الجميع'). */
+  readonly cc = this.page.locator('#cc');
   readonly subject = this.page.locator('#subject');
   readonly body = this.page.locator('#body');
   readonly notes = this.page.locator('#notes');
@@ -44,21 +48,35 @@ export class CorrespondenceFormPage extends BasePage {
   readonly pickerSearch = this.page.getByPlaceholder('ابحث في الجهات والأشخاص…');
 
   /** 'الصادر و الوارد' > 'إنشاء'. */
+  // A form that never loads (a blank page when the server drops) is a step before the check: reported as blocked, not as a bug
   async open(): Promise<void> {
-    await this.visit('/secretary/register/new');
-    await expect(this.subject).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    await asSetup('open the register form', async () => {
+      await this.visit('/secretary/register/new');
+      await expect(this.subject).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    });
   }
 
   /** 'البريد الداخلي' > 'رسالة جديدة'. */
   async openCompose(): Promise<void> {
-    await this.visit('/correspondence/compose');
-    await expect(this.subject).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    await asSetup('open the new mail form', async () => {
+      await this.visit('/correspondence/compose');
+      await expect(this.subject).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    });
+  }
+
+  /**
+   * An option of the open picker. Since December 2026 the body editor has two native lists ('الخط', 'الحجم') whose
+   * entries are options too: only options with an explicit role (the pickers' popups) are looked at.
+   */
+  private popupOption(options?: { name: string; exact: boolean }): Locator {
+    const all = this.page.locator('[role="option"]');
+    return options ? all.filter({ hasText: new RegExp(`^\\s*${escapeRegExp(options.name)}\\s*$`) }) : all;
   }
 
   /** The values 'النوع' offers, in the order it shows them. */
   async typeOptions(): Promise<string[]> {
     await this.type.click();
-    const options = this.page.getByRole('option');
+    const options = this.popupOption();
     await expect(options.first()).toBeVisible();
     const texts = (await options.allInnerTexts()).map((text) => text.trim());
     await this.page.keyboard.press('Escape');
@@ -67,13 +85,13 @@ export class CorrespondenceFormPage extends BasePage {
 
   async chooseDirection(label: string): Promise<void> {
     await this.direction.click();
-    await this.page.getByRole('option', { name: label, exact: true }).click();
+    await this.popupOption({ name: label, exact: true }).click();
     await expect(this.direction).toHaveText(label);
   }
 
   async chooseType(label: string): Promise<void> {
     await this.type.click();
-    await this.page.getByRole('option', { name: label, exact: true }).click();
+    await this.popupOption({ name: label, exact: true }).click();
     await expect(this.type).toHaveText(label);
   }
 
@@ -84,7 +102,7 @@ export class CorrespondenceFormPage extends BasePage {
     // Let the search answer before reading the options
     await this.page.waitForResponse((answer) => /\/api\/acm\/addressbook/.test(answer.url()), { timeout: 5_000 }).catch(() => undefined);
     // Wait a few seconds for the entry to be listed; not listed by then means not offered
-    const option = this.page.getByRole('option').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}`) });
+    const option = this.popupOption().filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}`) });
     const offered = await option.first().waitFor({ timeout: 3_000 }).then(() => true).catch(() => false);
     await this.page.keyboard.press('Escape');
     return offered;
@@ -95,7 +113,7 @@ export class CorrespondenceFormPage extends BasePage {
     await picker.click();
     await this.pickerSearch.fill(name);
     // An option shows the name, then its entity and e-mail: match the name at its start
-    const option = this.page.getByRole('option').filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}`) }).first();
+    const option = this.popupOption().filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}`) }).first();
     await option.click();
     // A multi-recipient picker stays open after a pick: close it
     if (await this.pickerSearch.isVisible()) {
@@ -135,6 +153,49 @@ export class CorrespondenceFormPage extends BasePage {
     await expect(this.body).toContainText(text);
   }
 
+  // The toolbar of 'النص' (seen live 2026-12-07): 'تراجع', 'إعادة', 'عريض', 'مائل', 'تسطير', 'يتوسطه خط', 'قائمة نقطية',
+  // 'قائمة مرقّمة', 'محاذاة لليمين', 'توسيط', 'محاذاة لليسار', 'مسح التنسيق', colours 'اللون #xxxxxx' (6 text colours, then
+  // 5 highlights), and two lists: 'الخط' (Tahoma, Arial, Segoe UI, Verdana, Times New Roman, Georgia, Courier New) and
+  // 'الحجم' (10, 13, 16, 18, 24, 32, 48).
+  readonly fontPicker = this.page.getByRole('combobox', { name: 'الخط' });
+  readonly sizePicker = this.page.getByRole('combobox', { name: 'الحجم' });
+
+  editorButton(name: string): Locator {
+    return this.page.getByRole('button', { name, exact: true });
+  }
+
+  /**
+   * Writes a line at the end of 'النص' (on a new line unless it is the first) and, when given, applies formatting to it:
+   * the line is selected (Shift+Home) before `format` runs.
+   */
+  async writeLine(text: string, format?: () => Promise<void>): Promise<void> {
+    await this.body.focus();
+    await this.page.keyboard.press('Control+End');
+    if ((await this.body.innerText()).trim()) {
+      await this.page.keyboard.press('Enter');
+    }
+    await this.page.keyboard.type(text);
+    if (format) {
+      await this.page.keyboard.press('Shift+Home');
+      await format();
+      await this.body.focus();
+      await this.page.keyboard.press('End');
+    }
+  }
+
+  /** Selects a whole line of 'النص' by its text (a triple click). */
+  async selectLine(text: string): Promise<void> {
+    await this.body.getByText(text).last().click({ clickCount: 3 });
+  }
+
+  async chooseFont(name: string): Promise<void> {
+    await this.fontPicker.selectOption({ label: name });
+  }
+
+  async chooseSize(size: number): Promise<void> {
+    await this.sizePicker.selectOption({ label: String(size) });
+  }
+
   async markSecret(): Promise<void> {
     await this.secretCheckbox.click();
     await expect(this.secretCheckbox).toHaveAttribute('data-state', 'checked');
@@ -150,8 +211,22 @@ export class CorrespondenceFormPage extends BasePage {
     return this.page.locator('main').getByText(fileName, { exact: false }).first();
   }
 
-  /** Fills the register form ('الصادر و الوارد' > 'إنشاء'). The date defaults to today. */
-  async fillRegister(record: { direction: string; type: string; correspondent: string; subject: string; body: string; date?: string }): Promise<void> {
+  /** 'المجلد' (#compose-cabinet): since December 2026 the register form files every record into an archive folder. */
+  readonly folderPicker = this.page.locator('#compose-cabinet');
+
+  /** Picks a folder of 'المجلد' (each option: the folder's name, then its index template). */
+  async chooseFolder(name: string): Promise<void> {
+    await this.folderPicker.click();
+    await this.popupOption().filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}`) }).first().click();
+    await expect(this.folderPicker).toContainText(name);
+  }
+
+  /**
+   * Fills the register form ('الصادر و الوارد' > 'إنشاء'). The date defaults to today. Since December 2026 the form has
+   * 'الجهة المرسِلة' (#correspondent, required for 'وارد') and 'موجه إلى' (#to, required for 'صادر'): the correspondent goes
+   * in the one its direction requires. 'المجلد' (required) defaults to the kept folder with no index template.
+   */
+  async fillRegister(record: { direction: string; type: string; correspondent: string; subject: string; body: string; date?: string; folder?: string }): Promise<void> {
     await this.chooseDirection(record.direction);
     await this.chooseType(record.type);
     if (record.date) {
@@ -160,9 +235,23 @@ export class CorrespondenceFormPage extends BasePage {
       const now = new Date();
       await this.date.fill(`${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`);
     }
-    await this.pickRecipient(record.correspondent);
+    await this.pickRecipient(record.correspondent, record.direction === 'صادر' ? this.to : this.correspondent);
     await this.subject.fill(record.subject);
     await this.fillBody(record.body);
+    if (await this.folderPicker.isVisible()) {
+      await this.chooseFolder(record.folder ?? keptArchive.plainFolder);
+    }
+  }
+
+  /**
+   * The entries chosen in a recipients field ('إلى' or 'نسخة'): the text of the field's block, with each entry's name and
+   * e-mail and the count under it ('مستلم واحد'); empty when the field is not on the form (seen live 2026-12-14).
+   */
+  async recipientsOf(field: Locator): Promise<string> {
+    if (!(await field.count())) {
+      return '';
+    }
+    return field.first().evaluate((node) => (node.closest('div')?.parentElement?.textContent ?? '').replace(/\s+/g, ' '));
   }
 
   /** Fills an internal message ('البريد الداخلي' > 'رسالة جديدة'). */
