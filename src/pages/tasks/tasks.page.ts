@@ -79,16 +79,24 @@ export class TasksPage extends BasePage {
     await this.dialog.locator('#task-form-reminder').fill(task.reminder ?? task.start);
   }
 
-  async submitTask(): Promise<{ status: number }> {
-    const [response] = await Promise.all([
-      this.page.waitForResponse((answer) => /\/api\/acm\/tasks$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST'),
-      this.dialog.getByRole('button', { name: 'إنشاء', exact: true }).click(),
-    ]);
-    const status = await answerStatus(response);
+  /**
+   * Clicks 'إنشاء'. Since December 2026 a task for a user who is neither sender nor recipient of the linked record first
+   * asks «هذا المستخدم لا يستطيع رؤية البريد» ('تغيير المُسنَد إليه' / 'إنشاء على أي حال'): the task is created anyway and
+   * `warned` says the question was asked.
+   */
+  async submitTask(): Promise<{ status: number; warned: boolean }> {
+    const created = this.page.waitForResponse((answer) => /\/api\/acm\/tasks$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST');
+    await this.dialog.getByRole('button', { name: 'إنشاء', exact: true }).click();
+    const warning = this.page.getByRole('alertdialog').or(this.page.getByRole('dialog').filter({ hasText: 'لا يستطيع رؤية البريد' })).filter({ hasText: 'لا يستطيع رؤية البريد' }).first();
+    const warned = await Promise.race([created.then(() => false), warning.waitFor({ timeout: acmTimeouts.apiCall }).then(() => true)]).catch(() => false);
+    if (warned) {
+      await warning.getByRole('button', { name: 'إنشاء على أي حال', exact: true }).click();
+    }
+    const status = await answerStatus(await created);
     if (status < 300) {
       await expect(this.dialog).toBeHidden();
     }
-    return { status };
+    return { status, warned };
   }
 
   /** A task card (board) or row (list), by its name. */

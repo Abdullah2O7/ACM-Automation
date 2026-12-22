@@ -909,8 +909,10 @@ test.describe('ACM-03 Archive Folders', () => {
     await when(() => openFolderAdministration(page, folder.cabinetId, folder.name));
     await then(async () => {
       const details = page.getByRole('main');
-      for (const term of ['المجلد الأب', 'المستندات', 'المجلدات الفرعية', 'نموذج الفهرسة']) {
-        await expect(details.getByText(term, { exact: true }).first(), `'${term}' should be shown`).toBeVisible();
+      // 'المجلد الأب' was renamed 'المجلد الرئيسي' (seen live 2026-12-20): either is accepted
+      const terms: [string, RegExp][] = [['المجلد الأب', /^المجلد (الأب|الرئيسي|الرئيسى)$/], ['المستندات', /^المستندات$/], ['المجلدات الفرعية', /^المجلدات الفرعية$/], ['نموذج الفهرسة', /^نموذج الفهرسة$/]];
+      for (const [term, text] of terms) {
+        await expect(details.getByText(text).first(), `'${term}' should be shown`).toBeVisible();
       }
       const shown = Number(await details.getByRole('term').filter({ hasText: /^المستندات$/ }).locator('xpath=following-sibling::*[1]').innerText());
       const subs = Number(await details.getByRole('term').filter({ hasText: /^المجلدات الفرعية$/ }).locator('xpath=following-sibling::*[1]').innerText());

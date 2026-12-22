@@ -37,6 +37,10 @@ export class ReportsPage extends BasePage {
     const control = picker === 'report' ? this.reportPicker : picker === 'format' ? this.formatPicker : this.unitPicker;
     await control.click();
     await expect(this.page.getByRole('option').first()).toBeVisible();
+    if (picker === 'unit') {
+      // 'الجهات' opens with 'كل الجهات المتاحة لك' alone and loads the entities a moment later (seen live 2026-12-20)
+      await expect.poll(() => this.page.getByRole('option').count(), { timeout: 10_000 }).toBeGreaterThan(1).catch(() => undefined);
+    }
     const options = (await this.page.getByRole('option').allInnerTexts()).map((option) => option.trim()).filter(Boolean);
     await this.page.keyboard.press('Escape');
     return options;

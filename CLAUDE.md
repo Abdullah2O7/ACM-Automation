@@ -45,6 +45,11 @@ Everything the AI agent and the team need is in this project's files.
     - Real-time counters verification, quick actions, global search across all modules, in-portal notifications.
 15. **ACM-15 - Reports and Audit Log** (`tests/pages/acm-15-reports-and-audit-log`)
     - Incoming/outgoing registers, PDF export, date validation, daily summary email, audit log of all user events.
+16. **ACM-16 - Audit Log Coverage** (`tests/pages/acm-16-audit-log-coverage`)
+    - Complete audit coverage: session, create/update/delete, access control, data access, denials, retention, search,
+      labels, on/off switch, the filters of 'سجل التدقيق' and one case per 'نوع العنصر' (TC272-TC291). Available since
+      2026-12-16 (the person). Cases act as Claude's own disposable test admin, never the .env admin. Cases that need OTP,
+      the 90-day / 2-year retention runs, switching the audit off or the developer's build stay "Not automated yet".
 
 ---
 

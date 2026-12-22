@@ -9,7 +9,7 @@ export type RegisterFolder = 'Triage' | 'Register' | 'Draft' | 'Inbox' | 'Outbox
 /**
  * 'الصادر و الوارد' (/secretary/register?folder=...), as seen on the live portal (2026-11-16).
  *
- * List: search "ابحث بالموضوع…", switch 'البحث في متن الرسالة أيضًا' (hint "يتطلب البحث في المتن ثلاثة أحرف على الأقل."),
+ * List: search "ابحث بالموضوع…", switch 'البحث في متن الرسالة أيضًا' (since 2026-12-17 'البحث في نص الرسالة أيضًا', hint 'في النص' - same meaning, both accepted) (hint "يتطلب البحث في المتن ثلاثة أحرف على الأقل."),
  * 'تصفية' (a dialog of radio buttons: الاتجاه, النوع, التصنيف, المجلد, and #filter-date-from / #filter-date-to), 'إنشاء',
  * sortable columns (aria "ترتيب حسب الموضوع" / "...الرقم المرجعي" / "...التاريخ"), page size ("عدد السجلات في الصفحة",
  * 50) and "عرض x–y من z". A row shows مقروء / غير مقروء, من / إلى, the subject, flags ('سرّي', 'رد', 'به مرفقات'), the
@@ -27,8 +27,8 @@ export class RegisterPage extends BasePage {
 
   readonly details = this.page.locator('main');
   readonly searchBox = this.page.getByPlaceholder('ابحث بالموضوع…');
-  readonly bodySearchSwitch = this.page.getByRole('switch', { name: 'البحث في متن الرسالة أيضًا' });
-  readonly bodySearchHint = this.page.getByText('يتطلب البحث في المتن ثلاثة أحرف على الأقل.');
+  readonly bodySearchSwitch = this.page.getByRole('switch', { name: /البحث في (متن|نص) الرسالة أيضًا/ });
+  readonly bodySearchHint = this.page.getByText(/يتطلب البحث في (المتن|النص) ثلاثة أحرف على الأقل/);
   // Its name tells how many filters are on once one is set: 'تصفية 1', 'تصفية مرشّح واحد' (seen live 2026-11-17)
   readonly filterButton = this.page.getByRole('button', { name: /^\s*(\d+\s*)?تصفية/ }).first();
   readonly createLink = this.page.getByRole('link', { name: 'إنشاء', exact: true });
@@ -93,7 +93,8 @@ export class RegisterPage extends BasePage {
     if (addRecipient) {
       // A record registered from a Registry request has no 'إلى' yet: 'إضافة من الجهات' (a search box) adds one
       await this.mailDialog.getByRole('combobox').first().click();
-      await this.page.keyboard.type(addRecipient.split(' ')[0]);
+      // The whole name: with only its first word, older entries of the same name fill the list (2026-12-21)
+      await this.page.keyboard.type(addRecipient);
       await this.page.locator('[role="option"]').filter({ hasText: addRecipient }).first().click();
     }
     const dialog = await this.mailDialog.innerText();
@@ -148,6 +149,21 @@ export class RegisterPage extends BasePage {
     ]);
     const body = (await answer.json().catch(() => ({}))) as { value?: string; errorMessage?: string };
     return { status: answer.status(), reference: typeof body.value === 'string' ? body.value : undefined, error: body.errorMessage };
+  }
+
+  /**
+   * Opens a folder when the account may open 'المخاطبات الرسمية'; false when the screen refuses it («لا تملك صلاحية
+   * الوصول إلى هذه الشاشة», no list call - e.g. 'مشغل' without register:view, seen 2026-12-21).
+   */
+  async openFolderIfAllowed(folder: RegisterFolder): Promise<boolean> {
+    const refused = this.page.getByText('لا تملك صلاحية الوصول إلى هذه الشاشة').first();
+    const listed = this.waitForList().then(() => true).catch(() => false);
+    await this.visit(`/secretary/register?folder=${folder}`);
+    const allowed = await Promise.race([listed, refused.waitFor({ timeout: acmTimeouts.pageLoad }).then(() => false)]);
+    if (allowed) {
+      await expect(this.searchBox).toBeVisible({ timeout: acmTimeouts.pageLoad });
+    }
+    return allowed;
   }
 
   async openFolder(folder: RegisterFolder): Promise<void> {

@@ -36,9 +36,11 @@ export const expectReceived = (user: OtherUser, subject: string, who: string): P
  * 'البحث في كل السجلات' finds, and its direct address shows nothing of it.
  */
 export const expectDoesNotSee = async (user: OtherUser, documentId: number, subject: string, who: string): Promise<void> => {
-  await user.registerPage.openFolder('All');
-  await user.registerPage.search(subject);
-  await expect(user.registerPage.row(subject), `'${subject}' should not be in ${who}'s register`).toHaveCount(0);
+  // A user who may not open 'المخاطبات الرسمية' at all does not see it there either
+  if (await user.registerPage.openFolderIfAllowed('All')) {
+    await user.registerPage.search(subject);
+    await expect(user.registerPage.row(subject), `'${subject}' should not be in ${who}'s register`).toHaveCount(0);
+  }
   await user.mailboxPage.open();
   await user.mailboxPage.search(subject);
   await expect(user.mailboxPage.row(subject), `'${subject}' should not be in ${who}'s internal mail`).toHaveCount(0);

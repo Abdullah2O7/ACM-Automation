@@ -422,6 +422,10 @@ export class AcmApi {
    *   inboxMode:true, saveAsDraft:false, draftModule:2, recipients:[{name, addressBookEntryId}]} - sent at once;
    * - internal mail: POST /correspondence {..., inboxMode:false, saveAsDraft:true, draftModule:1, recipients:[{...,
    *   mailAddressTypeId:1}]} (a draft), then POST /correspondence/{id}/send.
+   * Since 2026-12-20 a registered record needs both «الجهة المرسلة» (mailAddressTypeId 2) and «موجه إلى» (1); without the
+   * sender the server answers 403 'القيمة غير صحيحة'. The form sends (seen live): incoming = the outside party as 2, the
+   * club person as 1; outgoing = the club person as 2, the outside party as 1. Here `recipients` are «موجه إلى» and the
+   * sender is `sender`, by default the kept club person 'كريم حسن' (or 'محمد عادل' when he is a recipient).
    */
   async sendCorrespondence(options: {
     subject: string;
@@ -431,9 +435,11 @@ export class AcmApi {
     body?: string;
     isSecure?: boolean;
     register?: boolean;
+    sender?: { id: number; name: string };
   }): Promise<number> {
     const body = options.body ?? options.subject;
     const register = options.register ?? true;
+    const sender = register && options.directionId ? (options.sender ?? (await this.defaultSender(options.recipients))) : undefined;
     const documentId = await this.call<number>('POST', '/correspondence', {
       ...(options.directionId ? { documentDirectionId: options.directionId } : {}),
       ...(options.typeId ? { documentTypeId: options.typeId } : {}),
@@ -446,7 +452,10 @@ export class AcmApi {
       saveAsDraft: !register,
       draftModule: register ? 2 : 1,
       initialAttachments: [],
-      recipients: options.recipients.map((recipient) => ({ name: recipient.name, addressBookEntryId: recipient.id, mailAddressTypeId: 1 })),
+      recipients: [
+        ...(sender ? [{ name: sender.name, addressBookEntryId: sender.id, mailAddressTypeId: 2 }] : []),
+        ...options.recipients.map((recipient) => ({ name: recipient.name, addressBookEntryId: recipient.id, mailAddressTypeId: 1 })),
+      ],
     });
     if (!register) {
       await this.call('POST', `/correspondence/${documentId}/send`);
@@ -521,6 +530,36 @@ export class AcmApi {
       `/correspondence?Folder=${folder}&SearchTerm=${encodeURIComponent(searchTextOf(keyword))}&Language=ar&PageNumber=1&PageSize=50`,
     );
     return page.data.filter((record) => isOfRun(record.subject, keyword)).map((record) => record.documentId);
+  }
+
+  /**
+   * Files a record into an archive folder (POST /correspondence/{id}/archive {cabinetId, indexValues}), as 'المجلد' of the
+   * register form does since December 2026 - POST /correspondence itself ignores a cabinetId (seen live 2026-12-17).
+   */
+  async fileIntoFolder(documentId: number, cabinetId: number): Promise<void> {
+    await this.call('POST', `/correspondence/${documentId}/archive`, { cabinetId, indexValues: [] });
+  }
+
+  /**
+   * Gives a user 'مشاهدة' + 'تعديل' (and 'عرض/تحميل المرفقات') on a folder in its 'صلاحيات الوصول', keeping the other
+   * users' grants, and takes it away again after the case (GET/PUT /cabinets/{id}/permissions).
+   */
+  async grantFolder(cabinetId: number, appUserId: number, cleanup: (step: () => Promise<unknown>) => void): Promise<void> {
+    type Grant = { appUserId: number; canRead: boolean; canWrite: boolean; canView: boolean; canCopy: boolean; includeSubFolders: boolean; canDownload?: boolean };
+    const save = async (grants: Grant[]): Promise<void> => {
+      await this.call('PUT', `/cabinets/${cabinetId}/permissions`, {
+        permissions: grants.map(({ appUserId: id, canRead, canWrite, canView, canCopy, includeSubFolders, canDownload }) => ({ appUserId: id, canRead, canWrite, canView, canCopy, includeSubFolders, canDownload: !!canDownload })),
+      });
+    };
+    const others = async (): Promise<Grant[]> => (await this.call<Grant[]>('GET', `/cabinets/${cabinetId}/permissions`)).filter((grant) => grant.appUserId !== appUserId);
+    await save([...(await others()), { appUserId, canRead: true, canView: true, canWrite: true, canCopy: false, includeSubFolders: false, canDownload: true }]);
+    cleanup(async () => save(await others()));
+  }
+
+  /** The kept club person who stands as «الجهة المرسلة» of a registered record made by the tests. */
+  private async defaultSender(recipients: { id: number; name: string }[]): Promise<{ id: number; name: string }> {
+    const name = recipients.some((recipient) => recipient.name === 'كريم حسن') ? 'محمد عادل' : 'كريم حسن';
+    return { id: await this.recipientId(name), name };
   }
 
   /** The id of an address book entry by its exact name, as the recipient pickers find it (e.g. 'السجل / Registry'). */
@@ -773,7 +812,93 @@ export class AcmApi {
       await this.call('DELETE', `/settings/mail-ingestion/${mailbox.mailIngestionSettingId}`);
     }
   }
+
+  // ------------------------------------------------------ Audit -----------------------------------------------------
+  // 'سجل التدقيق' (/secretary/admin/audit) reads a service of its own, /api/audit (seen live 2026-12-16):
+  // GET /api/audit/config?language=ar (services, events, object types, outcomes, search limits),
+  // GET /api/audit/SearchAudits?Language=ar&PageNumber&PageSize&UserName&EventTypes&ObjectReferenceId&Outcomes&DtFrom&DtTo
+  // (the screen's filters; dates as yyyy-mm-dd) and GET /api/audit/{auditLogId} ('عرض التفاصيل').
+
+  /** Any call to /api/audit, without throwing: its status, its value and its text. */
+  async auditAnswer<T>(method: 'GET' | 'PUT' | 'DELETE', path: string, data?: unknown): Promise<{ status: number; value?: T; text: string }> {
+    const send = () =>
+      this.context.fetch(`${baseUrlOf('acm')}/api/audit${path}`, { method, headers: { authorization: `Bearer ${this.token}` }, ...(data === undefined ? {} : { data }) });
+    let response = await send();
+    if (response.status() === 401) {
+      this.token = await renewToken(this.credentials);
+      response = await send();
+    }
+    const text = await response.text();
+    let value: T | undefined;
+    try {
+      value = (JSON.parse(text) as Envelope<T>).value;
+    } catch {
+      // not JSON: the caller sees the status and the text
+    }
+    return { status: response.status(), value, text };
+  }
+
+  /** The audit configuration: its events, object types ('نوع العنصر') and outcomes with their codes and Arabic names. */
+  async auditConfig(): Promise<AuditConfig> {
+    const answer = await this.auditAnswer<AuditConfig>('GET', '/config?language=ar');
+    if (!answer.value) {
+      throw new Error(`AUDIT_API_FAILED: GET /api/audit/config answered ${answer.status}: ${answer.text.slice(0, 160)}`);
+    }
+    return answer.value;
+  }
+
+  /** One page of the audit log as the screen asks it (the newest first); `eventTypes` and `outcomes` are codes. */
+  async auditSearch(filter: AuditFilter = {}): Promise<{ status: number; total: number; rows: AuditEntry[] }> {
+    const query = new URLSearchParams({ Language: 'ar', PageNumber: String(filter.page ?? 1), PageSize: String(filter.pageSize ?? 100) });
+    if (filter.userName) query.set('UserName', filter.userName);
+    for (const event of filter.eventTypes ?? []) query.append('EventTypes', event);
+    if (filter.objectReferenceId) query.set('ObjectReferenceId', filter.objectReferenceId);
+    for (const outcome of filter.outcomes ?? []) query.append('Outcomes', outcome);
+    if (filter.from) query.set('DtFrom', filter.from);
+    if (filter.to) query.set('DtTo', filter.to);
+    const answer = await this.auditAnswer<{ data: AuditEntry[]; metadata?: { totalRecords?: number } }>('GET', `/SearchAudits?${query.toString()}`);
+    return { status: answer.status, total: answer.value?.metadata?.totalRecords ?? 0, rows: answer.value?.data ?? [] };
+  }
+
+  /** 'عرض التفاصيل' of one entry. */
+  async auditEntry(auditLogId: number): Promise<Record<string, unknown> | undefined> {
+    return (await this.auditAnswer<Record<string, unknown>>('GET', `/${auditLogId}`)).value;
+  }
 }
+
+/** The audit configuration (GET /api/audit/config). */
+export type AuditConfig = {
+  systemServices: { id: number; code: string; name: string }[];
+  eventTypes: { id: number; code: string; name: string }[];
+  objectTypes: { id: number; code: string; name: string; serviceTypeId: number }[];
+  outcomes: { id: number; code: string; name: string }[];
+  searchLimitsConfig?: { maxPageSize?: number; timeWindowIntervalInHrs?: number };
+};
+
+/** The filters of 'سجل التدقيق' as the API takes them. */
+export type AuditFilter = { userName?: string; eventTypes?: string[]; objectReferenceId?: string; outcomes?: string[]; from?: string; to?: string; page?: number; pageSize?: number };
+
+/** One line of the audit log. */
+export type AuditEntry = {
+  auditLogId: number;
+  createdDate: string;
+  createdByUserId?: string;
+  createdByUserName: string;
+  serviceText: string;
+  eventText: string;
+  objectText: string;
+  objectReferenceId?: string | null;
+  outcome: string;
+  ipAddress?: string;
+  userAgent?: string;
+  correlationId?: string;
+  retentionClass?: string;
+  metaDataFields?: { fieldKey: string; currentValue?: string | null; previousValue?: string | null; oldValue?: string | null }[];
+  /** Entries of one minute put together (failed requests, denials): how many, and the minute they cover. */
+  aggregateCount?: number;
+  windowStartedAt?: string;
+  windowEndedAt?: string;
+};
 
 /** The lookup tables of 'أكواد النظام' by their API name: الأقسام, الأولوية, نوع الجهة, نوع الوثيقة. */
 export type LookupTable = 'Department' | 'TaskPriority' | 'AddressBookType' | 'DocumentType';

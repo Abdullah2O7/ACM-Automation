@@ -2,14 +2,14 @@ import { writeFileSync } from 'node:fs';
 import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
-import { autoEmail, autoName } from '../../../src/domain/acm-names';
+import { autoEmail, autoName, autoUserName } from '../../../src/domain/acm-names';
 import { AcmApi } from '../../../src/api/acm-api';
 import { credentialsOf } from '../../../src/config/auth-state';
 import type { CorrespondenceFormPage } from '../../../src/pages/register/correspondence-form.page';
 import { createClub, createFootballAssociation, credentialsOfPerson, useKeptPlainFolder } from '../../../src/fixtures/club';
 import { expectReceived } from '../../../src/fixtures/visibility';
 import { MEGABYTE, writeTestFile } from '../../../src/utils/core/test-files';
-import { directions, documentTypes, referencePattern, subjects } from '../../../test-data/acm/acm.data';
+import { directions, documentTypes, keptArchive, referencePattern, roles, subjects } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-07 - Official Correspondence
@@ -312,7 +312,17 @@ test.describe('ACM-07 Official Correspondence', () => {
     const outsider = await given(async () => {
       const efa = await createData('create the football association', () => createFootballAssociation(adminApi, runId, cleanup));
       cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
-      const user = await createData('create a user without access to it', () => newUser());
+      // 'مشغل' cannot open 'المخاطبات الرسمية' at all since December 2026 (no register:view): the outsider gets 'مشغل' plus
+      // register:view, so it opens the register and the check is that the confidential record is not in it
+      const user = await createData('create a user who opens the register but has no access to it', async () => {
+        const made = await newUser();
+        const operator = (await adminApi.roleTemplates()).find((template) => template.code === roles.operator.code);
+        const code = autoUserName(runId, 'register-reader');
+        const template = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, [...new Set([...(operator?.permissions ?? []), 'register:view'])]);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        await adminApi.applyRoleTemplate(made.appUserId, template);
+        return made;
+      });
       await signIn('ADMIN');
       await correspondenceForm.open();
       await correspondenceForm.fillRegister({ direction: directions.incoming.label, type: documentTypes.letter.label, correspondent: efa.name, subject, body: subject });
@@ -731,5 +741,52 @@ test.describe('ACM-07 Official Correspondence', () => {
     await then(() => expect(boldWord, `after 'تراجع' '${word}' should no longer be bold`).toHaveCount(0));
     await when(() => correspondenceForm.editorButton('إعادة').click());
     await then(() => expect(boldWord, `after 'إعادة' '${word}' should be bold again`).toHaveCount(1));
+  });
+  test(...scenario('ACM-07-21', `
+    @Priority=1
+    Scenario: Verify that a user with 'المخاطبات الرسمية' permissions and 'تعديل' on a folder archives a registered letter in that folder without 'إضافة ملف إلى الأرشيف'
+    Given a user whose role has 'فتح المخاطبات الرسمية' and 'إضافة' of 'المخاطبات الرسمية' but not 'إضافة ملف إلى الأرشيف' of 'الأرشيف'
+    And the user has 'تعديل' on the folder 'أرشيف بنموذج اختياري (دائم)' in its 'صلاحيات الوصول'
+    When the user registers an incoming letter from 'الصادر و الوارد' > 'إنشاء' and chooses that folder in 'المجلد'
+    And clicks 'إرسال'
+    Then the letter is registered
+    And its 'المجلد' shows 'أرشيف بنموذج اختياري (دائم)', not 'غير مؤرشفة'
+    #Arabic: التحقق من أن المستخدم الذي يملك صلاحيات المخاطبات الرسمية وصلاحية تعديل على المجلد يؤرشف المراسلة عند تسجيلها دون صلاحية إضافة ملف إلى الأرشيف
+  `), async ({ signIn, runId, adminApi, cleanup, newUser, correspondenceForm }) => {
+    // The person's decision (2026-12-20, accepted-differences.md): archiving on registration belongs to 'المخاطبات الرسمية'
+    // and the folder grant; 'إضافة ملف إلى الأرشيف' (archive:create) is the الأرشيف module's own permission. Seen live the
+    // same day: without archive:create the form never sends POST /correspondence/{id}/archive and the letter stays
+    // 'غير مؤرشفة' with no message (the user 'mai', #8432).
+    const subject = autoName(runId, 'خطاب وارد يؤرشف دون صلاحية الأرشيف');
+    const { efa, folder } = await given(async () => {
+      const made = await createData("create a user with the register permissions only and 'تعديل' on the kept folder", async () => {
+        const association = await createFootballAssociation(adminApi, runId, cleanup);
+        cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+        const kept = await useKeptPlainFolder(adminApi);
+        const code = autoUserName(runId, 'register-only');
+        const template = await adminApi.createRoleTemplate(code, `قالب المخاطبات الرسمية فقط - ${code}`, ['register:view', 'register:create']);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        const user = await newUser();
+        await adminApi.applyRoleTemplate(user.appUserId, template);
+        await adminApi.grantFolder(kept.cabinetId, user.appUserId, cleanup);
+        return { efa: association, folder: kept, user };
+      });
+      await signIn({ username: made.user.userName, password: made.user.password });
+      return made;
+    });
+    const documentId = await when(async () => {
+      await correspondenceForm.open();
+      await correspondenceForm.fillRegister({ direction: directions.incoming.label, type: documentTypes.letter.label, correspondent: efa.name, subject, body: 'نادي الحوار الرياضي', folder: keptArchive.plainFolder });
+      return sendLetter(correspondenceForm);
+    });
+    await then(async () => {
+      // The archiving lands a few seconds after the save answers
+      await expect
+        .poll(async () => (await adminApi.correspondence(documentId)).cabinetName ?? 'غير مؤرشفة', {
+          message: `'${subject}' should be archived in '${folder.name}' (the user has 'تعديل' on it); without 'إضافة ملف إلى الأرشيف' the form does not archive it and 'المجلد' shows 'غير مؤرشفة'`,
+          timeout: 20_000,
+        })
+        .toBe(folder.name);
+    });
   });
 });

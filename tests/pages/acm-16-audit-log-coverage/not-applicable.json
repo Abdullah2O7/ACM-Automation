@@ -1,0 +1,13 @@
+{
+  "ACM-16-24": "Not audited on purpose (the person's decision, 2026-12-20): opening a document and searching the audit log leave no entry by design.",
+  "ACM-16-27": "Not audited on purpose (the person's decision, 2026-12-20): opening a document and searching the audit log leave no entry by design.",
+  "ACM-16-71": "Not audited on purpose (the person's decision, 2026-12-20): opening a document and searching the audit log leave no entry by design.",
+  "ACM-16-46": "Not applicable (checked live 2026-12-21): 'SearchAudit' is not a permission of this build - GET /users/access-catalogue does not offer it and a role saved with it drops it (the same as ACM-05-89). Only 'audit:viewall' opens the log; without it the log answers 403.",
+  "ACM-16-50": "Not applicable (checked live 2026-12-21): this build has no audit on/off switch - the screen only reads GET /api/audit/config and PUT answers 405.",
+  "ACM-16-51": "Not applicable (checked live 2026-12-21): this build has no audit on/off switch - the screen only reads GET /api/audit/config and PUT answers 405.",
+  "ACM-16-52": "Not applicable (checked live 2026-12-21): this build has no audit on/off switch - the screen only reads GET /api/audit/config and PUT answers 405.",
+  "ACM-16-53": "Not applicable (checked live 2026-12-21): this build has no audit on/off switch - the screen only reads GET /api/audit/config and PUT answers 405.",
+  "ACM-16-54": "Not applicable: a developers' check inside the build (every MediatR command publishes an audit event or is on the exempt list); the site and its API do not expose the commands.",
+  "ACM-16-55": "Not applicable: it needs a save rolled back inside the server (outbox); nothing on the site or its API can make an accepted save fail.",
+  "ACM-16-87": "Waiting for the person's decision (2026-12-21): the case saves «الإعدادات» (organization settings, daily summary and its recipients, sending mail, logo); the team does not change settings in tests. Built to save each setting with the value it already has."
+}

@@ -230,7 +230,7 @@ export const templateSettings = {
   ],
   dateHint: /يوم\s*ثم\s*شهر\s*ثم\s*سنة|يوم\/شهر\/سنة/,
   optionWithoutNames: { value: '1' },
-  messages: { descriptionRequired: /الوصف إلزامي/, optionNamesRequired: /يجب إدخال البيانات|مطلوب|رفض الخادم|راجعها/ },
+  messages: { descriptionRequired: /الوصف إلزامي/, optionNamesRequired: /تسمية الخيار إلزامي|يجب إدخال البيانات|مطلوب|رفض الخادم|راجعها/ },
 } as const;
 
 /**
@@ -287,12 +287,15 @@ export const userStatusFilter = { all: 'المفعّل وغير المفعّل',
 /** The register's menu link was renamed from 'الصادر و الوارد' to 'المخاطبات الرسمية' (December 2026). */
 export const operationalLinks = ['البريد الداخلي', 'المخاطبات الرسمية', 'الأرشيف', 'المهام'] as const;
 
-/** The 'الإدارة' screens: navigation link and route. An operator must neither see nor open them. */
+/**
+ * The 'الإدارة' screens: navigation link, route and the permission that opens it. A user whose role lacks the permission
+ * must neither see nor open the screen ('مشغل' has lookups:view since December 2026, so it opens 'أكواد النظام').
+ */
 export const adminScreens = [
-  { link: 'أكواد النظام', route: '/secretary/admin/lookups' },
-  { link: 'المستخدمون', route: '/secretary/admin/users' },
-  { link: 'سجل التدقيق', route: '/secretary/admin/audit' },
-  { link: 'الإعدادات', route: '/secretary/settings' },
+  { link: 'أكواد النظام', route: '/secretary/admin/lookups', permission: 'lookups:view' },
+  { link: 'المستخدمون', route: '/secretary/admin/users', permission: 'users:view' },
+  { link: 'سجل التدقيق', route: '/secretary/admin/audit', permission: 'audit:viewall' },
+  { link: 'الإعدادات', route: '/secretary/settings', permission: 'settings:view' },
 ] as const;
 
 /** Routes of the portal. */

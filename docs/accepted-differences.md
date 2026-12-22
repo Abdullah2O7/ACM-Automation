@@ -72,6 +72,11 @@ This file records accepted behaviors, business quirks, and decisions made by the
   'الرسائل المرسلة'), whoever made the mail - fetched from outside or made inside ACM. ACM-08-39 (a real e-mail from
   outside) and ACM-08-40 (a mail made inside ACM) check it; a copy is a **bug**.
 
+## Folder grants are for the archive only (the person's decision, 2026-12-15)
+- 'مشاهدة' and 'عرض/تحميل المرفقات' of 'صلاحيات الوصول' (folder management) belong to the **archive module only**. A user who has
+  a mail - official or internal - sees everything on it, its attachments included ('عرض', 'تنزيل'), whatever his grant
+  on the folder the mail is archived in. A mail hidden, or its attachments locked, because of a folder grant is a **bug**.
+
 ## ACM-15-02 not applicable (the person's decision, 2026-12-14)
 - The report 'تتبّع مسار المستند' is not offered in the report list, so ACM-15-02 cannot reach its check. The person
   marked it not applicable (tests/pages/acm-15-reports-and-audit-log/not-applicable.json); it is not run.
@@ -79,3 +84,87 @@ This file records accepted behaviors, business quirks, and decisions made by the
 ## ACM-01-09 not tested (the person's decision, 2026-12-14)
 - ACM-01-09 (add an IMAP mailbox in «الإعدادات» › «استقبال البريد») is not run: the receiving-mail settings are never
   changed, not even for a moment with a test mailbox. It is in tests/pages/acm-01-login-and-system-settings/not-applicable.json.
+
+## The system mailbox is never an address-book e-mail (the person's rule, 2026-12-20)
+
+The mailbox of 'استقبال البريد' in the settings (`GET /settings/mail-ingestion`, today acm.3s.me@gmail.com) is only ever
+the address the test inbox sends **to**. Never put it as the e-mail of an entity or a person in the address book, in a
+test or by hand. Address-book entries get `autoEmail(...)` (`@example.com`), or the test inbox address when the case needs
+a real outside sender.
+
+## Events not audited on purpose (the person's decision, 2026-12-20)
+
+Opening a document ('الاطلاع على مستند', 1026) and searching the audit log ('البحث في سجل التدقيق', 1030) leave no
+audit entry by design, and 'الحدث' does not offer them nor 'اضافة نوع كود' (1) / 'تعديل نوع كود' (2). ACM-16-24, 16-27
+and 16-71 are not applicable; ACM-16-76 counts 1, 2, 1026 and 1030 among the events the filter must not offer.
+
+## ACM-15-14 not applicable (the person's decision, 2026-12-20)
+
+The note "اترك التاريخين فارغين لآخر ٣٠ يومًا" of 'مؤشرات الأداء' was removed on purpose.
+
+## Archiving on registration needs no archive permission (the person's decision, 2026-12-20)
+
+A user with 'المخاطبات الرسمية' (register) permissions and 'تعديل' on a folder in its 'صلاحيات الوصول' must be able to archive a letter into that folder when registering it, without 'إضافة ملف إلى الأرشيف' (archive:create): that permission belongs to the الأرشيف module only. Today the form skips the archiving without it (see app-knowledge.md, 'Archiving on registration'); this is reported as a bug.
+
+## The daily register summary sends no in-portal notification (the person's decision, 2026-12-20)
+
+ACM-15-04's line "recipients with a system account also receive an in-portal notification" is not a bug: the summary goes
+by e-mail only, and «الإشعارات» never carries mails. The case checks the last-run status and the summary e-mail, not the
+notifications list.
+
+## 'إضافة ملاحظة على مهمة' cannot be reached from the screen (the person's decision, 2026-12-20)
+
+The task screen has only «تعليق» (recorded as «تعليق على مهمة»). «إضافة ملاحظة على مهمة» (event 1035) is recorded only when
+POST /tasks/{id}/comment is called directly, which no button does. Raised as bug #1067. ACM-16-83 no longer counts it;
+ACM-16-76 lists it with 1095 among the events no feature of the site can record.
+
+## A user edit is 'تعديل بيانات مستخدم' only (the person's decision, 2026-12-20)
+
+Editing a user's details must be recorded as «تعديل بيانات مستخدم»; «تعديل مستخدم» (219) should be removed from «الحدث».
+Today the edit is recorded as «تعديل مستخدم» - bug #1069. ACM-16-76 counts 219 among the removed events (it fails while
+the list still offers it); ACM-16-78 expects «تعديل بيانات مستخدم» after an edit.
+
+## The audit log names a changed field by its screen name and section (the person's decision, 2026-12-20)
+
+In «تفاصيل الحدث» › «الحقول المتغيّرة», the «الحقل» column must show the field's real name as on the screen, with the
+section it belongs to - not the technical name (today: "Alias" for «تعديل إعدادات المؤسسة»). Raised as bug #1072.
+
+## Unlinking a user from a contact needs its own audit event (the person's decision, 2026-12-20)
+
+«فك الارتباط» on a contact is recorded today as «ربط مستخدم» (only PreviousAppUserId shows it was an unlink). It must be
+an event of its own. Raised as bug #1076.
+
+## Routing an incoming correspondence must be audited as 'توجيه وارد' (the person's decision, 2026-12-20)
+
+Routing an incoming correspondence leaves no «توجيه وارد» entry; only «أرشفة مستند» appears. That is a bug (#1077), not
+an accepted difference.
+
+## The spam event is named 'تعليم كبريد غير مرغوب' (the person's decision, 2026-12-20)
+
+Event 1009 is shown today as «تعليم كبريد عشوائي»; it must read «تعليم كبريد غير مرغوب» - bug #1078. The ACM-16 cases use
+the right name, so they fail until it is renamed.
+
+## The e-mail of a new entity added while registering is mandatory (the person's decision, 2026-12-20)
+
+In «إضافة جهة جديدة» (the «اضافة جهة» button on «تسجيل وارد / صادر»), «البريد الإلكتروني» must be required. Today it is
+labelled «(اختياري)» - bug #1082.
+
+## A new entity added while registering is external (the person's decision, 2026-12-20)
+
+An entity added with «اضافة جهة» on «تسجيل وارد» (the sender) or «تسجيل صادر» (the recipient) must be saved as an external
+entity, and «إضافة جهة جديدة» must say so before saving. Today it shows no hint - bug #1083.
+
+## An audit event must be recorded, not removed from 'الحدث' (the person's decision, 2026-12-21)
+When an action leaves no entry in 'سجل التدقيق', removing its event from the 'الحدث' list is **not** a fix: the action
+must be recorded. ACM-16-76 keeps those events in the team's list (a missing one fails), and their case keeps checking
+for the entry. Seen 2026-12-21: 10 'تعديل بيانات مستخدم', 214 'تعيين حالة المستخدم', 218 'تفعيل مستخدم' (#1062),
+and 1017 'إسناد مهمة' (#1064) were taken off the list; the bugs were reopened.
+The one exception is an event with no feature behind it (1035 'إضافة ملاحظة على مهمة', #1067; 1095 'إجراء نيابة عن
+مستخدم', #1061): there removing it from the list is the fix. And 1031 'إلغاء رمز جلسة الدخول' was removed from the
+audit log **on request** (the person, 2026-12-21): it is not expected any more; #1065 was closed as not a bug.
+
+## A missing permission is not a bug (the person's decision, 2026-12-21)
+When a case fails only because its test user lacks a permission (for example 'مشغل' has no `register:view` since
+December 2026, so no 'المخاطبات الرسمية'), it is not a bug: the test user gets the permission in a role template of its
+own (the shared roles such as 'مشغل' are never changed) and the case checks what it is about. ACM-05-07 and ACM-07-08 do
+this; a user who must not open the register at all (ACM-10-04's outsider) may also be refused the whole screen.

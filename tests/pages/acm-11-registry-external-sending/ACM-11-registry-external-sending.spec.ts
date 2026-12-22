@@ -5,7 +5,7 @@ import type { CorrespondenceFormPage } from '../../../src/pages/register/corresp
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
 import { blocked, NO_TEST_INBOX } from '../../../src/utils/core/blocked-step';
-import { autoEmail, autoName } from '../../../src/domain/acm-names';
+import { autoEmail, autoName, autoUserName } from '../../../src/domain/acm-names';
 import { AcmApi } from '../../../src/api/acm-api';
 import { createClub, createFootballAssociation, credentialsOfPerson, useKeptPlainFolder } from '../../../src/fixtures/club';
 import { credentialsOf } from '../../../src/config/auth-state';
@@ -91,8 +91,12 @@ const sendOutside = async (
       await correspondenceForm.writeLine(formattedBody.words.italic, () => correspondenceForm.editorButton('مائل').click());
       await correspondenceForm.writeLine(formattedBody.words.underline, () => correspondenceForm.editorButton('تسطير').click());
       await correspondenceForm.writeLine(formattedBody.words.styled, async () => {
+        // choosing in a list takes the selection away from the body (run of 2026-12-20: the size and colour were not
+        // applied): the line is selected again before each step
         await correspondenceForm.chooseFont('Times New Roman');
+        await correspondenceForm.selectLine(formattedBody.words.styled);
         await correspondenceForm.chooseSize(24);
+        await correspondenceForm.selectLine(formattedBody.words.styled);
         await correspondenceForm.editorButton('اللون #dc2626').click();
       });
     }
@@ -267,7 +271,8 @@ test.describe('ACM-11 Registry External Sending', () => {
         // "has no admin permissions": every role template that can write mail ('مشغل' too) also has the Registry's
         // 'correspondence:registry' and 'correspondence:dispatch', so كريم حسن gets 'مشغل' without those two
         const operator = (await adminApi.roleTemplates()).find((template) => template.code === roles.operator.code);
-        const code = autoName(runId, 'department-employee');
+        // a role code must be plain latin (an auto-test name with Arabic or a long run id is refused with 400, 2026-12-20)
+        const code = autoUserName(runId, 'department-employee');
         const employee = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, (operator?.permissions ?? []).filter((permission) => !['correspondence:registry', 'correspondence:dispatch'].includes(permission)));
         cleanup(() => adminApi.deleteRoleTemplate(code));
         await adminApi.applyRoleTemplate(club.person('كريم حسن').appUserId as number, employee);

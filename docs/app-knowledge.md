@@ -153,7 +153,7 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   **"أدخل موضوع الوثيقة."** and **"اختر المجلد الذي يُحفَظ فيه الملف."**. API: `POST /api/acm/archive`,
   `GET /archive/{id}/index-values`, `PUT /archive/{id}/index-values`, `DELETE /archive/{id}`, `POST /archive/search`;
   moving a document: `PUT /correspondence/{id}/cabinet`.
-- 'إدارة المجلد' of a selected folder: 'المجلد الأب', 'المستندات', 'المجلدات الفرعية', combobox 'نموذج الفهرسة', then
+- 'إدارة المجلد' of a selected folder: 'المجلد الرئيسي' (was 'المجلد الأب' until 2026-12), 'المستندات', 'المجلدات الفرعية', combobox 'نموذج الفهرسة', then
   **'صلاحيات الوصول'**: help text "مشاهدة: فتح المجلد ومستنداته. تعديل: أرشفة المستندات فيه وتعديل فهرستها. نقل: نقل
   المستندات منه إلى مجلد آخر، ويتطلب «تعديل» أيضًا. المجلدات الفرعية: تطبيق الصلاحيات على المجلدات التابعة."; with no
   grant: "لم تُمنح صلاحيات هنا. تسري صلاحيات المجلد الأب فقط إذا شملت المجلدات الفرعية."; combobox 'المجموعة أو المستخدم',
@@ -164,6 +164,21 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   shows the attachment's name and size with "لا تملك صلاحية عرض/تحميل المرفقات"; with it 'عرض' (a preview,
   `GET /attachments/{id}/content?stampDocumentNumber=false`) and 'تنزيل' (`...?stampDocumentNumber=true&download=true`, the
   reference number stamped on the file). A PDF the server cannot stamp makes 'تنزيل' answer 500 with nothing shown.
+  **Folder grants reach the mail too (seen live 2026-12-15 on letters made through the API; NOT confirmed as a bug - check first whether the user has his own copy, as below):** an incoming letter directed to a
+  user and archived in a folder where he has no grant is not shown to him at all ('السجل المطلوب لم يعد موجودًا', GET 404);
+  with 'مشاهدة' only he sees it but its attachment is locked ('لا تملك صلاحية عرض/تحميل المرفقات', 403 "لا تملك صلاحية
+  «عرض/تحميل المرفقات» على مجلد هذا المستند."). The same letter not archived, and internal mail, are not affected. Internal
+  mail's 'تنزيل' with the stamp (`stampDocumentNumber=true`) answers 400 "This attachment cannot be stamped." (no reference).
+  **Routing is not affected (checked 2026-12-15 with a fetched mail, #7839):** 'توجيه داخلي' does two things - the record
+  itself is archived in the chosen folder, and the route call answers the id of a NEW internal-mail copy (#7840) that goes to
+  the recipient's 'البريد الداخلي' ('الوارد'). The recipient opens that copy and its attachment ('عرض', 'تنزيل', 200) with no
+  grant on the folder and no archive permission - as the team's rule wants (the person's check: jana, #7809).
+  The archived record itself follows the folder's grants (404 without one; a 'مشرف' user, who has cabinets:managepermissions,
+  opens it) - that is the archive module. The copy is private internal mail: the admin gets 404 on it. Check the COPY when
+  testing what a recipient of a route sees, not the routed record. With
+  several recipients EACH one gets its own copy with its own number (checked 2026-12-16: #7849 to 5 users with 5 different
+  roles -> copies #7850-#7854, every one opens with 'عرض' and 'تنزيل'); the route call answers only the FIRST copy's number,
+  so find a recipient's copy in its own 'الوارد', not by that number. Not checked for a route to an entity (its members).
   **Since 2026-12-13 a folder without an index template takes no documents**: POST /archive answers 400 "لا يمكن الأرشفة في
   هذا المجلد لأنه غير مرتبط بنموذج أرشفة. اختر مجلدًا مرتبطًا بنموذج.", and 'توجيه داخلي' > 'المجلد' lists only folders
   with a template. Attachments travel inside POST /archive: `initialAttachments:[{fileName, contentType, sizeBytes,
@@ -348,6 +363,46 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
 - The test server often drops connections ("socket hang up", blank pages): a case that fails that way is re-run, not
   reported as a bug.
 
+- **Archiving on registration needs the role permission archive:create (checked 2026-12-20, the person's report about the user 'mai'):** the register form shows 'المجلد' (required) to every user and accepts a pick, but it sends the folder in a second call, `POST /correspondence/{id}/archive`, which it makes **only when the user has `archive:create`**. Without it (mai: register:view/create/delete only, with 'تعديل' grants on several folders) the letter is saved, the archive call is never made, no message is shown, and the record shows 'المجلد: غير مؤرشفة' (`isArchived: false`). Folder grants alone are not enough; `archive:create` alone is (own users with mai's permissions, with and without it: #8472 not filed, #8483 filed). The archiving lands a few seconds after the save answers.
+
+- The body editor «النص» (checked 2026-12-20): shortly after the form is filled it rewrites its content once; a line typed and formatted during that moment loses letters, its new line or its formatting. Wait until the editor HTML is quiet before typing and before formatting (writeLine does). Choosing in «الخط» / «الحجم» takes the selection away from the body: select the line again before the next step. Size 24 is written as font-size: x-large (same 24 px), also in the e-mail sent outside. Formatting itself works (the person checked by hand; ACM-07-14..20 and ACM-11-09 pass).
+
+- Registering through POST /correspondence (checked 2026-12-20): a registered record needs both «الجهة المرسلة» (mailAddressTypeId 2) and «موجه إلى» (1) - the form sends incoming = outside party 2, club person 1; outgoing = club person 2, outside party 1. Without the sender, or by a user without register:view + register:create (the operator role «مشغل» no longer has them), the server answers 403 «القيمة غير صحيحة». sendCorrespondence adds a sender (default «كريم حسن»); ACM-09 gives its letter author an own role with the two register permissions.
+
+- **Seen live 2026-12-21 (Claude's checks):**
+  - «مشغل» has only `mailbox:*` and `register:actions-explicit` (no `register:view`): its side menu has no «المخاطبات
+    الرسمية», and `/secretary/register?...` shows «لا تملك صلاحية الوصول إلى هذه الشاشة» (no list call is made).
+  - 'مدير الجهة' (address book `isManager`) changes nothing for the user: the same mail to the entity, no view of a
+    colleague's mail or tasks, the same 'مؤشرات الأداء'. On screen it is only the checkbox and a «مدير» badge.
+  - Internal mail ('رسالة جديدة') to an external entity is accepted («تم إرسال») but no e-mail leaves and no Registry
+    request is made: it stays in the sender's 'الرسائل المرسلة'.
+  - 'مهمة جديدة' for a user who is neither sender nor recipient of the record asks «هذا المستخدم لا يستطيع رؤية البريد»
+    ('تغيير المُسنَد إليه' / 'إنشاء على أي حال') before the task is created.
+  - An unclassified record ('غير مصنّف') no longer has the inline «النوع» select (#classify-type-<id>): it shows the
+    details and a 'توجيه داخلي' button.
+  - GET /users (the users list) answers 200 with every user to an account without `users:view`, while GET /users/{id}
+    and /users/role-templates answer 403 "The users:view policy is required." No screen of such a user calls it.
+  - A Registry request in 'فشل الإرسال' opens as «السجل المطلوب لم يعد موجودًا.»: /registry/requests/{id}/status answers
+    "Request not found." though the request and its outgoing record exist (bug #1085).
+
+- Seen live 2026-12-21 (permissions): GET /users/access-catalogue offers 39 permissions, now including 'audit:viewall'
+  ('عرض جميع سجلات التدقيق'): with it GET /api/audit/SearchAudits shows every user's entries; without it the log answers 403
+  (there is no "own entries only" view). A role template drops any code the catalogue does not know, except the hidden
+  'mailbox:actions-explicit' / 'register:actions-explicit': a role keeps them, but they only stop the site falling back
+  to '<module>:manage', which this build does not have, so they grant nothing. 'cabinets:managepermissions' lets a user
+  read documents of folders with no access grant for them (#1085).
+
+- Seen live 2026-12-21 (audit log, ACM-16): an entry's details are metaDataFields {fieldKey, oldValue, currentValue} (a
+  changed field has an oldValue; an update lists only the changed fields), with correlationId and retentionClass. Refusals
+  by a permission policy ('رفض الوصول وفق سياسة الصلاحيات', outcome Denied) are put together per user and minute
+  (aggregateCount, written about a minute later); failed sign-ins are NOT (one 'محاولة تسجيل دخول فاشلة' per attempt, and
+  the account is locked after 4). A refusal by a folder's access list (GET /cabinets/{id} 403, a document of the folder)
+  leaves no entry. A refused command (e.g. a duplicate entity name, 409) is recorded as 'فشل تنفيذ إجراء' (Failure) with
+  its ErrorCodes. There is no audit on/off switch (PUT /api/audit/config answers 405). The oldest entry is of 2026-10-01 and
+  no retention run ('حذف سجلات التدقيق حسب مدة الاحتفاظ') has happened yet. OTP: a user whose e-mail is the test inbox's
+  plus-address (name+label@...) gets the code in 'رمز تسجيل الدخول إلى ACM'; changing a user's e-mail afterwards makes it
+  unconfirmed and the OTP sign-in is refused (UnconfirmedSecondFactorAddress).
+
 ## Registry requests and folder templates (seen live 2026-12-09)
 - 'بانتظار التسجيل' = `/secretary/register?folder=RegistryRequests` ("رسائل داخلية قُدمت لتسجيل مراسلات صادرة رسمية"); the
   API list folder name 'RegistryRequests' is refused (400) - the request is `MailboxInbox` for the API. A request opens with
@@ -385,3 +440,74 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   picker offers him, but the route answers HTTP 200 `{"status":"BadRequest","errorMessage":"Choose an active internal
   recipient.","target":"Recipients"}`. The screen only shows the toast 'يرجى تصحيح الحقول المميزة.' (English reason not
   shown, no field marked) and the dialog stays open. Routing needs a person linked to an active user ('ربط بحساب').
+
+## Audit log - 'سجل التدقيق' (seen live 2026-12-16, ACM-16)
+
+- Screen: 'الإدارة' > 'سجل التدقيق' (/secretary/admin/audit). Filters: 'اسم المستخدم' (placeholder 'بداية اسم المستخدم',
+  a prefix), 'الحدث' ('كل الأحداث' + every event), 'الرقم المرجعي أو المعرّف كاملًا' (whole id only), 'النتيجة'
+  ('كل النتائج', 'ناجح', 'فاشل', 'مرفوض'), 'من تاريخ' / 'إلى تاريخ' (dd/mm/yyyy), 'مسح' (clears every filter). Table:
+  'التاريخ والوقت', 'المستخدم', 'الحدث', 'معرّف العنصر', 'عرض التفاصيل' (25 a page, newest first). No edit/delete action.
+- 'عرض التفاصيل' opens 'تفاصيل الحدث': التاريخ والوقت, المستخدم, الخدمة, الحدث, نوع العنصر, معرّف العنصر, الحقول المتغيّرة.
+- API: its own service **/api/audit** (not /api/acm): GET /config?language=ar (4 services, 58 events, 14 object types,
+  3 outcomes, searchLimitsConfig maxPageSize 100 / timeWindowIntervalInHrs 72), GET /SearchAudits?Language=ar&PageNumber&
+  PageSize&UserName&EventTypes=<code>&ObjectReferenceId&Outcomes=Success|Failure|Denied&DtFrom&DtTo (yyyy-mm-dd), GET /{id}.
+  A filter change on the screen sends a new SearchAudits unless it already has that list; the date filter sends DtFrom/DtTo.
+- The 'مدير التطبيق' role (admin) has audit:viewall. AcmApi.auditSearch / auditConfig / auditEntry read it.
+- What the log held on 2026-12-16 (newest 4000 entries): sign-in (Stage/Outcome/Reason, object 'مستخدم'), sign-out, failed
+  sign-in, create/update/delete of 'مستند', 'مستخدم التطبيق', 'جهة اتصال', 'سجل ACM' (= permission templates, keys Code /
+  Permissions), 'مرفق مستند'; send / archive / view of 'مستند'; download of 'مرفق مستند'; report export; mail intake sync
+  ('تحديث سجل' on 'إعداد استقبال البريد', ref '*'); 'صلاحية مجلد' changes recorded as 'تحديث سجل' (not 'منح صلاحية');
+  'فشل تنفيذ إجراء' / 'فشل مصادقة الطلب'. The log never held 'البحث في سجل التدقيق',
+  'منح صلاحية مجلد' or 'سحب صلاحية مجلد' (0 entries of each).
+- Checked by the ACM-16 runs (2026-12-16): the date filter works on the server (DtFrom=DtTo=today answers today's entries
+  only; the screen redraws a moment later). Report export takes `Format=Pdf` or `Format=Xlsx` ('Excel' -> 400). The event
+  'حذف سجلات التدقيق حسب مدة الاحتفاظ' (AcmRetentionPurge) is the system's own retention clean-up, not a user action:
+  no entry yet (the oldest entry is 2026-10-01). Findings: audit searches
+  are not recorded; granting and revoking folder access are both recorded as 'تحديث سجل' on 'صلاحية مجلد' (not 'منح' / 'سحب
+  صلاحية مجلد'); the purge entry has the id and the reference number but no subject; the download entry has the attachment's id
+  but no file name.
+- **Testing traps:** one action can leave several entries (a new template: 'إنشاء سجل', then 'تحديث سجل' for its fields), so
+  look for the entry by its event too, not the newest one of the element. 'مسح' works, but shows the unfiltered list the
+  screen already has without a new request: judge it by the rows, not by the requests.
+- **Named events since the build of 2026-12-17** (the 2026-12-16 notes above on generic events are history): 'الحدث' offers
+  111 events, and each action now records its own named event instead of 'إنشاء / تحديث / حذف سجل' - e.g. a draft is
+  'إنشاء مستند', a folder 'إنشاء مجلد', a template 'إنشاء قالب أرشفة', a task 'إنشاء مهمة', an entity 'إنشاء جهة', a user
+  'اضافة مستخدم' (then 'تعديل مستخدم' and 'تعديل صلاحيات مستخدم'), a role template 'إنشاء قالب أدوار', a mail sync 'مزامنة البريد',
+  folder access 'منح / سحب صلاحية مجلد', a deleted letter 'حذف مستند'. No action tried on 2026-12-17 left a generic 'إنشاء / تحديث /
+  حذف / استعادة / تفعيل / تعطيل سجل' or 'إعادة ترتيب سجلات'. ACM-16-76..88 check the team's list group by group (TEAM_EVENTS).
+- **The screen after the build of 2026-12-17:** filters 'المستخدم' (placeholder 'بداية اسم المستخدم'), 'الحدث', 'معرّف العنصر'
+  (placeholder 'الرقم المرجعي أو المعرّف كاملًا'), 'من تاريخ', 'إلى تاريخ' - the 'النتيجة' filter is gone (ACM-16-42, -44, -57 fail on it until the team decides). 'مسح' is still there
+  but shows only once a filter is set. The 'معرّف العنصر' column (and the details) now shows a name for
+  many entries ('أحمد سامي /1654', 'جهة التفاصيل /1610') instead of the id, and 'تفاصيل الحدث' of a create entry shows
+  'القيم المسجّلة' (field / value) where it showed 'الحقول المتغيّرة' (ACM-16-61).
+- Not offered any more (2026-12-17): 'حذف نوع كود', 'اضافة مستخدم جديد', 'إزالة تعليم البريد العشوائي', 'تعليم المهمة كمقروءة',
+  'البحث في سجل التدقيق' (the team took these out) and 'الاطلاع على مستند' (still in the team's list).
+- Findings 2026-12-17 (actions that went through but left no named event): linking a template to a folder (PUT /cabinets/{id}
+  with archiveTemplateId) is recorded as 'إعادة تسمية مجلد', never 'تعيين قالب مجلد'; giving a task to another user is
+  'تعديل مهمة', never 'إسناد مهمة'; routing an incoming record (POST /registry/incoming/{id}/route, the copy is made) leaves no
+  entry at all ('توجيه وارد' has none); stopping / activating a user is 'وقف / تفعيل نشاط مستخدم', never 'تعيين حالة
+  المستخدم' or 'تفعيل مستخدم'; a sign-out is 'تسجيل الخروج', never 'إلغاء رمز جلسة الدخول'.
+- API of the actions (seen in the site's scripts, 2026-12-17): task comment POST /tasks/{id}/comments {body} ('تعليق على
+  مهمة'; POST /tasks/{id}/comment is 'إضافة ملاحظة على مهمة'), DELETE /tasks/{id}/comments/{commentId}; POST /tasks/{id}/accept,
+  /reject, /delegate, /complete, /reopen, /unassign, /seen; folder move PUT /cabinets/{id}/parent; DELETE
+  /templates/{id}/fields/{fieldId}; POST /users/delete {appUserIds}, POST /users/{id}/restore, /unlock, /password/reset; POST
+  /auth/password/change {currentPassword, newPassword, confirmPassword}; correspondence POST /{id}/read (DELETE = unread),
+  /reply, /forward, /restore, /attachments {fileName, sizeBytes, mimeType, content}, PUT /{id}/document-type {documentTypeId},
+  PUT /{id}/register-number {documentNumber, version}. Outgoing registry: the request is internal mail addressed to the
+  registry (GET /registry/destination answers its address book id) - POST /registry/requests/{mailId}/submit, POST
+  .../official-draft (answers the draft's id), PUT .../official-draft (needs documentTypeId before 'قيد'), POST .../register
+  {version}. Routing: POST /registry/incoming/{id}/route {addressBookEntryId, recipients: [], note, idempotencyKey: a GUID}.
+- **Clean-up trap:** the .env admin cannot see the test users' mail (GET/DELETE answer 404), so a letter between test users
+  must be purged by its owner before the users go (`purgeBy` in the ACM-16 spec); otherwise the letter stays and its test
+  persons cannot be deleted ('السجل مستخدم فى مستندات قائمة ولا يمكن حذفه'). The register's body-search switch reads 'البحث في نص الرسالة أيضًا' since 2026-12-17 (was 'متن'), hint 'يتطلب البحث
+  في النص ثلاثة أحرف على الأقل.' - same meaning, the tests accept both. Since 2026-12-17 the permissions are 'register:*'
+  (no 'correspondence:*' any more), and the 'مشغل' role has only 'register:actions-explicit': an operator sees no
+  'المخاطبات الرسمية' and POST /correspondence answers 403 'القيمة غير صحيحة' (waiting for the team).
+  'ربط مستخدم' (1014) is the address book's link button: PUT /addressbook/{id}/user {appUserId} - linking and unlinking
+  (appUserId null) are both recorded as 'ربط مستخدم' (2026-12-17). '1095 إجراء نيابة عن مستخدم' has no feature behind it
+  anywhere on the site: reported as a bug (remove it from the list), ACM-16-76 fails on it. A registered letter is removed
+  cleanly (delete, then purge, as each user who holds it - checked 2026-12-17), but a registered **incoming** letter keeps
+  the test person of the user who created it (and of a test recipient) 'in use' for good, even with the letter gone. So a
+  case must not create incoming letters as a disposable test user: the 'توجيه وارد' and 'تعديل رقم القيد يدويا' steps of
+  ACM-16 are not run (checked by hand). The outgoing registry flow (request, draft, 'قيد صادر') cleans up completely, and
+  so do internal mail, replies, forwards and spam.

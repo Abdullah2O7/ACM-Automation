@@ -90,28 +90,39 @@ const createDirectedIncoming = (adminApi: AcmApi, subject: string, to: { id: num
   adminApi.sendCorrespondence({ subject, directionId: directions.incoming.id, typeId: documentTypes.email.id, recipients: [to] });
 
 /**
- * Classifies the opened unclassified record: 'النوع', 'توجيه داخلي' to an entity, then 'قبول في الوارد'.
- * The routing dialog was not seen yet: it is expected to ask for the entity with the address book picker.
+ * Classifies the opened unclassified record: 'النوع' (when the screen still has it), then 'توجيه داخلي' to an entity with
+ * a folder, which registers it as incoming; 'قبول في الوارد' when the screen offers it (it did before December 2026).
  */
 const classify = async (page: Page, registerPage: RegisterPage, documentId: number, entityName?: string): Promise<{ routed: boolean }> => {
+  // Since December 2026 the record no longer has the inline 'النوع' select: it shows its type in 'تفاصيل الرسالة' (an
+  // e-mail fetched from the mailbox is already 'بريد الكترونى') and only 'توجيه داخلي' - the select is used when present
   const type = page.locator(`#classify-type-${documentId}`);
-  if (!(await type.innerText()).includes(documentTypes.email.label)) {
+  if ((await type.count()) && !(await type.innerText()).includes(documentTypes.email.label)) {
     await type.click();
     await page.getByRole('option', { name: documentTypes.email.label, exact: true }).click();
   }
   // 'توجيه داخلي' is offered for an e-mail the mailbox fetched; a record made for the case may not have it (seen live)
   const routed = Boolean(entityName) && (await registerPage.routeInternallyButton.isVisible());
   if (routed && entityName) {
-    // The dialog 'توجيه داخلي' (seen live 2026-11-17): 'شخص أو إدارة' (combobox), 'ملاحظة اختيارية', 'إلغاء' and the
-    // confirm button 'توجيه داخلي'. An option shows the name, then its entity: match the name at its start, or a
-    // person of 'إدارة الكرة' would match 'إدارة الكرة'.
+    // The dialog 'توجيه داخلي' (since December 2026): 'البريد المرسل', 'الجهة المرسلة' (#registry-route-correspondent, filled
+    // from the e-mail and not changeable), 'إلى' (#registry-route-to, required), 'إضافة نسخة' / 'إضافة نسخة مخفية',
+    // 'المجلد' (#registry-route-cabinet, required), 'ملاحظة اختيارية', 'إلغاء' and the confirm button 'توجيه داخلي'. Routing
+    // registers the record (YYYY/N/I), moves it to 'الوارد' and files it in the folder. An option shows the name, then its
+    // entity: match the name at its start, or a person of 'إدارة الكرة' would match 'إدارة الكرة'.
     await registerPage.routeInternallyButton.click();
     const dialog = page.getByRole('dialog').filter({ hasText: 'توجيه داخلي' });
-    await dialog.getByRole('combobox', { name: 'شخص أو إدارة' }).click();
-    await page.getByPlaceholder('ابحث في الجهات والأشخاص…').fill(entityName);
-    const escaped = entityName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    await page.getByRole('option').filter({ hasText: new RegExp(`^\\s*${escaped}`) }).first().click();
-    await expect(dialog.getByRole('combobox', { name: 'شخص أو إدارة' })).toContainText(entityName);
+    const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const choose = async (field: string, name: string): Promise<void> => {
+      await dialog.locator(field).click();
+      await page.keyboard.type(name);
+      await page.getByRole('option').filter({ hasText: new RegExp(`^\\s*${escape(name)}`) }).first().click();
+      if (await page.getByRole('listbox').isVisible().catch(() => false)) {
+        await page.keyboard.press('Escape');
+      }
+    };
+    await choose('#registry-route-to', entityName);
+    await expect(dialog, "'إلى' should hold the entity").toContainText(entityName);
+    await choose('#registry-route-cabinet', keptArchive.plainFolder);
     // POST /registry/incoming/{id}/route - a refusal comes back as HTTP 200 with the reason in the body
     const [answer] = await Promise.all([
       page.waitForResponse((reply) => /\/route$/.test(new URL(reply.url()).pathname) && reply.request().method() === 'POST', { timeout: 15_000 }).catch(() => undefined),
@@ -1388,8 +1399,53 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     Then folder A is offered
     And folders B and C are not offered
     #Arabic: التحقق من أن قائمة المجلدات تعرض فقط المجلدات المسموح بالأرشفة فيها
-  `), async () => {
-    test.fixme(true, 'Not automated yet: needs folder access grants (\'صلاحيات الوصول\'), built with the ACM-03 folder access cases.');
+  `), async ({ asAnotherUser, adminApi, runId, cleanup, newUser }) => {
+    // Three folders of the case's own (with a template of its own) and a user with 'archive:view' + 'archive:create' (a role template of its own):
+    // 'تعديل' (canWrite) on A, only 'مشاهدة' (canView) on B, nothing on C. A grant replaces the folder's whole access list,
+    // so the other users' grants are kept.
+    const { user, folders } = await given(() =>
+      createData("make folders A, B and C and a user with 'تعديل' on A and only 'مشاهدة' on B", async () => {
+        const code = autoName(runId, 'archive-create').replace(/[^\w-]/g, '-');
+        const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['archive:view', 'archive:create']);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        const made = await newUser();
+        await adminApi.applyRoleTemplate(made.appUserId, templateId);
+        // the form offers only folders with an index template ('نموذج فهرسة') the user may write to: all three get one
+        const templateName = autoName(runId, 'قالب مجلدات الأرشفة المباشرة');
+        const folderTemplate = await adminApi.createArchiveTemplate(templateName, [{ name: 'ملاحظات الأرشفة', type: 'نص', mandatory: false }]);
+        cleanup(() => adminApi.deleteArchiveTemplate(folderTemplate));
+        cleanup(() => adminApi.deleteCabinetsMatching(runId));
+        const names = { a: autoName(runId, 'مجلد أ للأرشفة'), b: autoName(runId, 'مجلد ب للمشاهدة'), c: autoName(runId, 'مجلد ج بلا صلاحية') };
+        const ids = { a: await adminApi.createCabinet(names.a, { templateId: folderTemplate }), b: await adminApi.createCabinet(names.b, { templateId: folderTemplate }), c: await adminApi.createCabinet(names.c, { templateId: folderTemplate }) };
+        const grant = async (cabinetId: number, canWrite: boolean): Promise<void> => {
+          type Grant = { appUserId: number; canRead: boolean; canWrite: boolean; canView: boolean; canCopy: boolean; includeSubFolders: boolean; canDownload?: boolean };
+          const others = (JSON.parse((await adminApi.answerOf('GET', `/cabinets/${cabinetId}/permissions`)).text).value ?? []) as Grant[];
+          const permissions = [...others.filter((other) => other.appUserId !== made.appUserId), { appUserId: made.appUserId, canRead: canWrite, canWrite, canView: true, canCopy: false, includeSubFolders: false, canDownload: false }];
+          const answer = await adminApi.answerOf('PUT', `/cabinets/${cabinetId}/permissions`, { permissions: permissions.map((entry) => ({ ...entry, canDownload: Boolean(entry.canDownload) })) });
+          expect(answer.status, `the folder access should be saved (${answer.message})`).toBe(200);
+        };
+        await grant(ids.a, true);
+        await grant(ids.b, false);
+        return { user: made, folders: names };
+      }),
+    );
+    const offered = await when(async () => {
+      const other = await asAnotherUser({ username: user.userName, password: user.password });
+      try {
+        const form = new DirectArchivePage(other.page);
+        await form.open();
+        return await form.folderNames();
+      } finally {
+        await other.close();
+      }
+    });
+    await then(async () => {
+      const has = (name: string): boolean => offered.some((option) => option.startsWith(name));
+      test.info().annotations.push({ type: 'offered', description: offered.join(' | ').slice(0, 600) });
+      expect(has(folders.a), `folder A ('تعديل') should be offered`).toBe(true);
+      expect(has(folders.b), `folder B (only 'مشاهدة') should not be offered`).toBe(false);
+      expect(has(folders.c), 'folder C (no grant) should not be offered').toBe(false);
+    });
   });
 
   test(...scenario('ACM-08-27', `

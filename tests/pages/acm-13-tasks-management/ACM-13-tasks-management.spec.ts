@@ -94,6 +94,9 @@ test.describe('ACM-13 Tasks Management', () => {
       return tasksPage.submitTask();
     });
     await then(async () => {
+      // عمرو فتحي is neither sender nor recipient of the letter: since December 2026 the form first warns «هذا المستخدم لا
+      // يستطيع رؤية البريد», and the task is created with 'إنشاء على أي حال' (the person, 2026-12-21: part of the case)
+      expect(saved.warned, "the form should warn that 'عمرو فتحي' cannot see the correspondence").toBe(true);
       expect(saved.status, 'the task should be created').toBeLessThan(300);
       await tasksPage.open();
       await tasksPage.searchByName(name);

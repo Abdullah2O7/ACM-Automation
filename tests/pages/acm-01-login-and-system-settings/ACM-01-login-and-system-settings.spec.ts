@@ -1,7 +1,7 @@
 import { expect, test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { asSetup } from '../../../src/utils/core/setup-step';
-import { autoEmail, autoName } from '../../../src/domain/acm-names';
+import { autoEmail, autoName, autoUserName } from '../../../src/domain/acm-names';
 import { blocked, NO_TEST_INBOX } from '../../../src/utils/core/blocked-step';
 import { hasTestInbox, testInboxAddress, waitForTestInboxMail } from '../../../src/utils/mail/test-inbox';
 import { keptLookupValues, languages, lookupTables, mailboxStatus, messages, routes } from '../../../test-data/acm/acm.data';
@@ -204,7 +204,7 @@ test.describe('ACM-01 Login and System Settings', () => {
     #Arabic: التحقق من إنشاء قالب دور بصلاحيات محددة
   `), async ({ signIn, runId, adminApi, cleanup, roleTemplatesPage }) => {
     const template = {
-      code: autoName(runId, 'role'),
+      code: autoUserName(runId, 'role'), // since 2026-12-17 a code takes Latin letters, digits and '-' only
       nameAr: autoName(runId, 'دور'),
       nameEn: autoName(runId, 'role'),
       permissions: ['mailbox:view', 'tasks:view', 'tasks:create'],

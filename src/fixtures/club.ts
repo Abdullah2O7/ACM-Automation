@@ -35,6 +35,15 @@ type Cleanup = (step: () => Promise<unknown>) => void;
  * `withUsers`, a user ('مشغل', OTP off, first sign-in done) for each person. Everything is removed after the case:
  * users first, then persons, then entities (the clean-up runs last registered first).
  */
+const clubRoleTemplate = async (adminApi: AcmApi, runId: string, cleanup: Cleanup): Promise<number> => {
+  const operator = (await adminApi.roleTemplates()).find((template) => template.code === roles.operator.code);
+  const code = autoUserName(runId, 'club-operator');
+  const permissions = [...new Set([...(operator?.permissions ?? []), 'register:view', 'register:create'])];
+  const id = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, permissions);
+  cleanup(() => adminApi.deleteRoleTemplate(code));
+  return id;
+};
+
 export const createClub = async (adminApi: AcmApi, runId: string, cleanup: Cleanup, { withUsers = false } = {}): Promise<Club> => {
   const entityNames: Record<ClubEntity, string> = {
     main: autoName(runId, club.main),
@@ -49,7 +58,10 @@ export const createClub = async (adminApi: AcmApi, runId: string, cleanup: Clean
     entityIds[sub] = await adminApi.createEntity(entityNames[sub], { type: 1, parentId: entityIds.main });
     cleanup(() => adminApi.deleteAddressBookEntry(entityIds[sub]));
   }
-  const operatorTemplate = withUsers ? await adminApi.roleTemplateId(roles.operator.code, roles.operator.name) : undefined;
+  // Since 2026-12-17 the shared 'مشغل' role has only 'register:actions-explicit', so its users cannot register a letter
+  // (POST /correspondence answers 403 'القيمة غير صحيحة'). The shared role is never changed: the club's users get a test
+  // role of their own - the operator's permissions plus opening and adding official correspondence - removed after the case.
+  const operatorTemplate = withUsers ? await clubRoleTemplate(adminApi, runId, cleanup) : undefined;
   const persons: ClubPerson[] = [];
   for (const person of club.persons) {
     const name = autoName(runId, person.name);

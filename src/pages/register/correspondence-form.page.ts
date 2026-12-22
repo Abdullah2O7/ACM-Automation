@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
-import { keptArchive } from '../../../test-data/acm/acm.data';
+import { club, keptArchive } from '../../../test-data/acm/acm.data';
 import { answerStatus } from '../../utils/core/answer-status';
 import { acmTimeouts } from '../../config/timeouts';
 import { asSetup } from '../../utils/core/setup-step';
@@ -169,18 +169,59 @@ export class CorrespondenceFormPage extends BasePage {
    * the line is selected (Shift+Home) before `format` runs.
    */
   async writeLine(text: string, format?: () => Promise<void>): Promise<void> {
+    // In the dashboard runs of 2026-12-20 the first line written after the form was filled lost its last letters, its new
+    // line or its formatting ('عبارة عريضة' saved as 'عبارة عر', not bold), while the person found bold works by hand: the
+    // editor rewrites its content once, shortly after the form is filled. Every step waits until the editor is quiet.
+    await this.settle();
     await this.body.focus();
     await this.page.keyboard.press('Control+End');
     if ((await this.body.innerText()).trim()) {
       await this.page.keyboard.press('Enter');
     }
     await this.page.keyboard.type(text);
-    if (format) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (await this.lineIsWhole(text)) {
+        break;
+      }
       await this.page.keyboard.press('Shift+Home');
-      await format();
-      await this.body.focus();
-      await this.page.keyboard.press('End');
+      await this.page.keyboard.type(text);
     }
+    await expect(this.body, `the line '${text}' is written whole in 'النص'`).toContainText(text);
+    if (format) {
+      await this.settle();
+      // the caret may have moved when the editor rewrote itself: the line is selected by its text
+      await this.selectLine(text);
+      await format();
+      await this.settle();
+      await this.body.focus();
+      await this.page.keyboard.press('Control+End');
+    }
+  }
+
+  /** Waits until the HTML of 'النص' has not changed for 700 ms (at most 5 s). */
+  private async settle(): Promise<void> {
+    let last: string | undefined; // the first look never counts as quiet: the next one comes 700 ms later
+    await expect
+      .poll(
+        async () => {
+          const now = await this.body.innerHTML();
+          const quiet = now === last;
+          last = now;
+          return quiet;
+        },
+        { intervals: [700], timeout: 5_000 },
+      )
+      .toBe(true)
+      .catch(() => undefined);
+  }
+
+
+  /** Whether 'النص' shows the line whole after the editor settled (up to 2 s). */
+  private async lineIsWhole(text: string): Promise<boolean> {
+    return expect(this.body)
+      .toContainText(text, { timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false);
   }
 
   /** Selects a whole line of 'النص' by its text (a triple click). */
@@ -224,9 +265,11 @@ export class CorrespondenceFormPage extends BasePage {
   /**
    * Fills the register form ('الصادر و الوارد' > 'إنشاء'). The date defaults to today. Since December 2026 the form has
    * 'الجهة المرسِلة' (#correspondent, required for 'وارد') and 'موجه إلى' (#to, required for 'صادر'): the correspondent goes
-   * in the one its direction requires. 'المجلد' (required) defaults to the kept folder with no index template.
+   * in the one its direction requires. Since 2026-12-20 both fields are required for both directions (the person confirmed
+   * it is intended): the other field gets record.other, by default the club person 'كريم حسن'. 'المجلد' (required)
+   * defaults to the kept folder with no index template.
    */
-  async fillRegister(record: { direction: string; type: string; correspondent: string; subject: string; body: string; date?: string; folder?: string }): Promise<void> {
+  async fillRegister(record: { direction: string; type: string; correspondent: string; subject: string; body: string; date?: string; folder?: string; other?: string }): Promise<void> {
     await this.chooseDirection(record.direction);
     await this.chooseType(record.type);
     if (record.date) {
@@ -235,7 +278,12 @@ export class CorrespondenceFormPage extends BasePage {
       const now = new Date();
       await this.date.fill(`${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`);
     }
-    await this.pickRecipient(record.correspondent, record.direction === 'صادر' ? this.to : this.correspondent);
+    const outgoing = record.direction === 'صادر';
+    await this.pickRecipient(record.correspondent, outgoing ? this.to : this.correspondent);
+    const other = outgoing ? this.correspondent : this.to;
+    if (await other.isVisible()) {
+      await this.pickRecipient(record.other ?? club.persons[1].name, other);
+    }
     await this.subject.fill(record.subject);
     await this.fillBody(record.body);
     if (await this.folderPicker.isVisible()) {

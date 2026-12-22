@@ -1,7 +1,7 @@
 import { test } from '../../../src/fixtures/acm.fixture';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
-import { autoName } from '../../../src/domain/acm-names';
+import { autoName, autoUserName } from '../../../src/domain/acm-names';
 import { AcmApi } from '../../../src/api/acm-api';
 import { credentialsOf } from '../../../src/config/auth-state';
 import { createClub, createFootballAssociation, credentialsOfPerson, type Club } from '../../../src/fixtures/club';
@@ -23,17 +23,23 @@ type Cleanup = (step: () => Promise<unknown>) => void;
 /** Registers an incoming e-mail from the football association directed to an entity or a person; returns its id. */
 const registerDirectedMail = async (
   adminApi: AcmApi,
-  author: { username: string; password: string },
+  author: { username: string; password: string; appUserId: number },
   runId: string,
   cleanup: Cleanup,
   subject: string,
   to: { id: number; name: string },
 ): Promise<number> => {
-  await createFootballAssociation(adminApi, runId, cleanup);
+  const efa = await createFootballAssociation(adminApi, runId, cleanup);
   cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
-  const api = await AcmApi.as(author);
+  // Since December 2026 registering needs the register permissions: a plain test user is refused with 403 'القيمة غير
+  // صحيحة' (checked 2026-12-20). The author gets a role of its own with 'فتح المخاطبات الرسمية' and 'إضافة' only.
+  const code = autoUserName(runId, 'author');
+  const template = await adminApi.createRoleTemplate(code, `قالب كاتب البريد - ${code}`, ['register:view', 'register:create']);
+  cleanup(() => adminApi.deleteRoleTemplate(code));
+  await adminApi.applyRoleTemplate(author.appUserId, template);
+  const api = await AcmApi.as({ username: author.username, password: author.password });
   try {
-    return await api.sendCorrespondence({ subject, directionId: directions.incoming.id, typeId: documentTypes.email.id, recipients: [to] });
+    return await api.sendCorrespondence({ subject, directionId: directions.incoming.id, typeId: documentTypes.email.id, recipients: [to], sender: efa });
   } finally {
     await api.dispose();
   }
@@ -59,7 +65,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
       createData('create the club with users and the mail directed to كريم حسن', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
-        const id = await registerDirectedMail(adminApi, { username: author.userName, password: author.password }, runId, cleanup, subject, personTarget(madeClub, 'كريم حسن'));
+        const id = await registerDirectedMail(adminApi, { username: author.userName, password: author.password, appUserId: author.appUserId }, runId, cleanup, subject, personTarget(madeClub, 'كريم حسن'));
         return { club: madeClub, documentId: id };
       }),
     );
@@ -87,7 +93,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
       createData('create the club with users and the mail directed to إدارة العضويات', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
-        await registerDirectedMail(adminApi, { username: author.userName, password: author.password }, runId, cleanup, subject, { id: madeClub.entityIds.members, name: madeClub.entityNames.members });
+        await registerDirectedMail(adminApi, { username: author.userName, password: author.password, appUserId: author.appUserId }, runId, cleanup, subject, { id: madeClub.entityIds.members, name: madeClub.entityNames.members });
         return madeClub;
       }),
     );
@@ -110,7 +116,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
       createData('create the club with users and the mail directed to إدارة العضويات', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
-        const id = await registerDirectedMail(adminApi, { username: author.userName, password: author.password }, runId, cleanup, subject, { id: madeClub.entityIds.members, name: madeClub.entityNames.members });
+        const id = await registerDirectedMail(adminApi, { username: author.userName, password: author.password, appUserId: author.appUserId }, runId, cleanup, subject, { id: madeClub.entityIds.members, name: madeClub.entityNames.members });
         return { club: madeClub, documentId: id };
       }),
     );
@@ -136,7 +142,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
       createData('create the club with users and the mail directed to النادي الأهلي', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const author = await newUser();
-        await registerDirectedMail(adminApi, { username: author.userName, password: author.password }, runId, cleanup, subject, { id: madeClub.entityIds.main, name: madeClub.entityNames.main });
+        await registerDirectedMail(adminApi, { username: author.userName, password: author.password, appUserId: author.appUserId }, runId, cleanup, subject, { id: madeClub.entityIds.main, name: madeClub.entityNames.main });
         return madeClub;
       }),
     );
@@ -162,7 +168,7 @@ test.describe('ACM-09 Access and Visibility Control', () => {
       createData('create the club and the two mails', async () => {
         const madeClub = await createClub(adminApi, runId, cleanup);
         const author = await newUser();
-        const credentials = { username: author.userName, password: author.password };
+        const credentials = { username: author.userName, password: author.password, appUserId: author.appUserId };
         await registerDirectedMail(adminApi, credentials, runId, cleanup, toEntity, { id: madeClub.entityIds.football, name: madeClub.entityNames.football });
         return registerDirectedMail(adminApi, credentials, `${runId}-2`, cleanup, toPerson, personTarget(madeClub, 'كريم حسن'));
       }),

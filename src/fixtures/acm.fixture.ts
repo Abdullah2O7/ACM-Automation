@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { withBugEvidence } from './bug-evidence.fixture';
 import { signInTab } from './session';
 import { STOPPED_BY_USER, stopRequested } from '../utils/core/run-control';
@@ -49,6 +50,8 @@ type NewUserOptions = {
   role?: keyof typeof roles;
   /** Replace the temporary password first, so the user can sign in at once (default true). */
   firstSignIn?: boolean;
+  /** The person's and user's e-mail (default: an auto-test address of example.com) - e.g. the test inbox's plus-address. */
+  email?: string;
 };
 
 /** Another account's browser: its tab and the page objects a visibility check needs. */
@@ -77,7 +80,7 @@ const openAs = async (browser: Browser, credentials: Credentials): Promise<Other
   };
 };
 
-type AcmFixtures = {
+export type AcmFixtures = {
   /** Unique per case (1, 2, 3 ...): every name the case creates ends with it (' /<runId>', see acm-names.ts). */
   runId: string;
   /** Signs the tab in by token (no sign-in form), as a role of .env or as given credentials. */
@@ -158,13 +161,20 @@ export const test = base.extend<AcmFixtures, AcmWorkerFixtures>({
   runId: async ({}, use) => use(String(nextRunNumber())),
   signIn: async ({ page }, use) =>
     use(async (who) => {
+      // SIGN_IN_AS_FILE (Claude's "as a new user" runs): the screens are used as that user in place of the .env
+      // admin; preparation and clean-up through the API stay with the .env admin
+      if (who === 'ADMIN' && process.env.SIGN_IN_AS_FILE) {
+        const { userName, password } = JSON.parse(readFileSync(process.env.SIGN_IN_AS_FILE, 'utf8')) as { userName: string; password: string };
+        await signInTab(page, { username: userName, password });
+        return;
+      }
       // An .env account's token is kept between runs; a disposable user's is not
       await signInTab(page, typeof who === 'string' ? credentialsOf(who) : who, { keepToken: typeof who === 'string' });
     }),
   newUser: async ({ adminApi, runId }, use) => {
     const created: { userId?: number; personId?: number; entityId?: number }[] = [];
     let sequence = 0;
-    await use(async ({ role = 'operator', firstSignIn = true } = {}) => {
+    await use(async ({ role = 'operator', firstSignIn = true, email: chosenEmail } = {}) => {
       sequence += 1;
       const label = `user${sequence}`;
       const staff = hawarStaff[(sequence - 1) % hawarStaff.length];
@@ -172,7 +182,7 @@ export const test = base.extend<AcmFixtures, AcmWorkerFixtures>({
       created.push(record);
       record.entityId = await adminApi.createEntity(autoName(runId, sequence > hawarStaff.length ? `${staff.entity} ${sequence}` : staff.entity));
       const fullName = autoName(runId, sequence > hawarStaff.length ? `${staff.person} ${sequence}` : staff.person);
-      const email = autoEmail(runId, label);
+      const email = chosenEmail ?? autoEmail(runId, label);
       record.personId = await adminApi.createPerson(fullName, record.entityId, email);
       const user = await adminApi.createUser(record.personId, autoUserName(runId, label), fullName, email, await adminApi.roleTemplateId(roles[role].code, roles[role].name));
       record.userId = user.appUserId;

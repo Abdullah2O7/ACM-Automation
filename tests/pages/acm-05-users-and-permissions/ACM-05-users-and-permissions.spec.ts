@@ -179,6 +179,52 @@ const permissionScope =
     });
   };
 
+/**
+ * The audit log is searched on its own API (GET /api/audit/SearchAudits). Seen live 2026-12-21: 'audit:viewall'
+ * ('عرض جميع سجلات التدقيق') opens it; a user without it is refused (403) - there is no "own entries only" view.
+ */
+const auditGate =
+  (permission: string, base: readonly string[] = ['tasks:view']) =>
+  async ({ adminApi, runId, cleanup, newUser }: PermissionFixtures): Promise<void> => {
+    const [allowed, refused] = await given(() => usersWithAndWithout({ adminApi, runId, cleanup, newUser }, permission, base));
+    const answers = await when(async () => ({ withIt: await allowed.api.auditSearch({ pageSize: 1 }), withoutIt: await refused.api.auditSearch({ pageSize: 1 }) }));
+    await then(async () => {
+      expect(answers.withIt.status, `with '${permission}', searching the audit log should not be refused`).not.toBe(403);
+      expect(answers.withoutIt.status, `without '${permission}', searching the audit log should be refused with 403`).toBe(403);
+    });
+  };
+
+/** ACM-05-90: with 'audit:viewall' the user finds the entries of other users (the admin's); without it the log is refused. */
+const auditViewAll = async ({ adminApi, runId, cleanup, newUser }: PermissionFixtures): Promise<void> => {
+  const [allowed, refused] = await given(() => usersWithAndWithout({ adminApi, runId, cleanup, newUser }, 'audit:viewall', ['tasks:view']));
+  const found = await when(async () => ({ withIt: await allowed.api.auditSearch({ userName: 'admin', pageSize: 1 }), withoutIt: await refused.api.auditSearch({ userName: 'admin', pageSize: 1 }) }));
+  await then(async () => {
+    expect(found.withIt.status, "with 'audit:viewall', the audit log should open").toBe(200);
+    expect(found.withIt.total, "with 'audit:viewall', the entries of another user (admin) should be found").toBeGreaterThan(0);
+    expect(found.withoutIt.status, "without 'audit:viewall', the audit log should be refused with 403").toBe(403);
+    test.info().annotations.push({ type: 'note', description: `'audit:viewall' found ${found.withIt.total} entries of 'admin'; without it the log answered ${found.withoutIt.status}.` });
+  });
+};
+
+/**
+ * A permission with no call of its own in this build (no notifications API on /api/acm): the case checks that the server
+ * offers it (GET /users/access-catalogue) and that a role keeps it - the step the sheet's Given needs before anything else.
+ */
+const offeredPermission =
+  (permission: string) =>
+  async ({ adminApi, runId, cleanup }: PermissionFixtures): Promise<void> => {
+    const kept = await given(async () => {
+      templateCount += 1;
+      const code = autoUserName(runId, `perm-offered-${templateCount}`);
+      await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['tasks:view', permission]);
+      cleanup(() => adminApi.deleteRoleTemplate(code));
+      return ((await adminApi.roleTemplates()).find((template) => template.code === code)?.permissions ?? []).includes(permission);
+    });
+    await then(async () => {
+      expect(kept, `the server should offer '${permission}' and keep it on a role (it drops codes it does not know)`).toBe(true);
+    });
+  };
+
 test.describe('ACM-05 Users and Permissions', () => {
 
   test(...scenario('ACM-05-01', `
@@ -431,7 +477,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     #Arabic: التحقق من عدم إمكانية إسناد دور معطّل للمستخدمين
   `), async ({ signIn, runId, adminApi, cleanup, roleTemplatesPage, usersPage }) => {
     const template = {
-      code: autoName(runId, 'role-off'),
+      code: autoUserName(runId, 'role-off'), // Latin, digits and '-' only (2026-12-17)
       nameAr: autoName(runId, 'دور معطل'),
       nameEn: autoName(runId, 'disabled role'),
       permissions: ['mailbox:view'],
@@ -463,8 +509,23 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then operational modules are available
     And 'الإدارة' screens are hidden and blocked by direct URL
     #Arabic: التحقق من تطبيق صلاحيات الدور ومنع المشغّل من الوصول لشاشات الإدارة
-  `), async ({ page, newUser, signIn, appShell, usersPage }) => {
-    const user = await given(() => asSetup('create a user with the role مشغل', () => newUser({ role: 'operator' })));
+  `), async ({ page, newUser, signIn, appShell, usersPage, adminApi, runId, cleanup }) => {
+    // Since December 2026 'مشغل' has no register:view, so it has no 'المخاطبات الرسمية' (the person, 2026-12-21: a missing
+    // permission is not a bug - the test user gets it). The user gets 'مشغل' plus register:view, in a role of its own;
+    // 'مشغل' itself is never changed.
+    let permissions: string[] = [];
+    const user = await given(() =>
+      asSetup('create a user with the role مشغل (plus opening المخاطبات الرسمية)', async () => {
+        const made = await newUser({ role: 'operator' });
+        const operator = (await adminApi.roleTemplates()).find((template) => template.code === roles.operator.code);
+        const code = autoUserName(runId, 'operator-register');
+        permissions = [...new Set([...(operator?.permissions ?? []), 'register:view'])];
+        const template = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, permissions);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        await adminApi.applyRoleTemplate(made.appUserId, template);
+        return made;
+      }),
+    );
     await when(async () => {
       await signIn({ username: user.userName, password: user.password });
       await appShell.open(routes.dashboard);
@@ -474,10 +535,13 @@ test.describe('ACM-05 Users and Permissions', () => {
       for (const link of operationalLinks) {
         expect(links, `the operational module '${link}'`).toContain(link);
       }
-      for (const screen of adminScreens) {
+      // Only the 'الإدارة' screens the role has no permission for ('مشغل' has lookups:view: 'أكواد النظام' is its to open)
+      const closed = adminScreens.filter((screen) => !permissions.includes(screen.permission));
+      test.info().annotations.push({ type: 'note', description: `'الإدارة' screens the role may open: ${adminScreens.filter((screen) => !closed.includes(screen)).map((screen) => screen.link).join(', ') || 'none'}` });
+      for (const screen of closed) {
         expect(links, `the 'الإدارة' screen '${screen.link}' should be hidden`).not.toContain(screen.link);
       }
-      for (const screen of adminScreens) {
+      for (const screen of closed) {
         await appShell.open(screen.route);
         await expect
           .poll(
@@ -919,9 +983,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then moving, marking read/unread and organising messages is available
     And without mailbox:manage it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البريد الداخلي كلٌّ على حدة - mailbox:manage
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('mailbox:manage', 'PUT', '/correspondence/read-state', INVALID_BODY, ['mailbox:view']));
 
   test(...scenario('ACM-05-31', `
     @Priority=1
@@ -941,9 +1003,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the record actions shown explicitly on a message ('رد', 'رد على الجميع', 'إعادة إرسال') is available
     And without mailbox:actions-explicit it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البريد الداخلي كلٌّ على حدة - mailbox:actions-explicit
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('mailbox:actions-explicit', 'POST', `/correspondence/${NO_SUCH_DOCUMENT}/reply`, INVALID_BODY, ['mailbox:view']));
 
   test(...scenario('ACM-05-33', `
     @Priority=1
@@ -953,9 +1013,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'الوارد' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:inbox
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:inbox', 'GET', '/correspondence?Folder=Inbox&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-34', `
     @Priority=1
@@ -965,9 +1023,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'الصادر' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:outbox
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:outbox', 'GET', '/correspondence?Folder=Outbox&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-35', `
     @Priority=1
@@ -977,9 +1033,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'غير مصنّف' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:triage
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:triage', 'GET', '/correspondence?Folder=Triage&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-36', `
     @Priority=1
@@ -989,9 +1043,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'المزعجة' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:spam
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:spam', 'GET', '/correspondence?Folder=Spam&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-37', `
     @Priority=1
@@ -1001,9 +1053,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'المحذوفة' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:deleted
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:deleted', 'GET', '/correspondence?Folder=Deleted&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-38', `
     @Priority=1
@@ -1013,9 +1063,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'المسودات' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:draft
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:draft', 'GET', '/correspondence?Folder=Draft&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-39', `
     @Priority=1
@@ -1025,9 +1073,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'كل السجلات' list is shown with its records
     And every list whose permission the user lacks is not shown in the menu and its URL is refused
     #Arabic: التحقق من أن كل صلاحية من صلاحيات قوائم السجل تُظهر قائمتها فقط - register:all
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:all', 'GET', '/correspondence?Folder=All&PageNumber=1&PageSize=1', undefined, ['register:view']));
 
   test(...scenario('ACM-05-40', `
     @Priority=2
@@ -1057,9 +1103,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then classifying, directing and filtering records is available
     And without register:manage it is hidden or refused
     #Arabic: التحقق من صلاحيات إدارة السجل - register:manage
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:manage', 'PUT', `/correspondence/${NO_SUCH_DOCUMENT}/document-type`, INVALID_BODY, ['register:view']));
 
   test(...scenario('ACM-05-43', `
     @Priority=2
@@ -1079,9 +1123,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the explicit actions bar on a record is available
     And without register:actions-explicit it is hidden or refused
     #Arabic: التحقق من صلاحيات إدارة السجل - register:actions-explicit
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('register:actions-explicit', 'POST', `/correspondence/${NO_SUCH_DOCUMENT}/forward`, INVALID_BODY, ['register:view']));
 
   test(...scenario('ACM-05-45', `
     @Priority=1
@@ -1103,9 +1145,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the 'بحث متقدم' tab and its results is available
     And without archive:search it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات الأرشيف كلٌّ على حدة - archive:search
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('archive:search', 'GET', '/archive/search?PageNumber=1&PageSize=1', undefined, []));
 
   test(...scenario('ACM-05-47', `
     @Priority=1
@@ -1148,9 +1188,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the folders tree is available
     And without cabinets:view it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات مجلدات الأرشيف كلٌّ على حدة - cabinets:view
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('cabinets:view', 'GET', '/cabinets', undefined, ['archive:view']));
 
   test(...scenario('ACM-05-51', `
     @Priority=1
@@ -1160,9 +1198,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'مجلد رئيسي جديد' and 'إضافة مجلد فرعي' is available
     And without cabinets:create it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات مجلدات الأرشيف كلٌّ على حدة - cabinets:create
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('cabinets:create', 'POST', '/cabinets', INVALID_BODY, ['archive:view']));
 
   test(...scenario('ACM-05-52', `
     @Priority=1
@@ -1172,9 +1208,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'إعادة تسمية' and changing 'نموذج الفهرسة' is available
     And without cabinets:update it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات مجلدات الأرشيف كلٌّ على حدة - cabinets:update
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('cabinets:update', 'PUT', `/cabinets/${NO_SUCH_DOCUMENT}`, INVALID_BODY, ['archive:view']));
 
   test(...scenario('ACM-05-53', `
     @Priority=1
@@ -1184,9 +1218,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'حذف المجلد' is available
     And without cabinets:delete it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات مجلدات الأرشيف كلٌّ على حدة - cabinets:delete
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('cabinets:delete', 'DELETE', `/cabinets/${NO_SUCH_DOCUMENT}`, undefined, ['archive:view']));
 
   test(...scenario('ACM-05-54', `
     @Priority=1
@@ -1206,9 +1238,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then every folder and its documents, even folders with no access grant for the user is available
     And without cabinets:bypassacl it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات مجلدات الأرشيف كلٌّ على حدة - cabinets:bypassacl
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('cabinets:bypassacl', 'GET', `/archive/${NO_SUCH_DOCUMENT}`, undefined, ['archive:view']));
 
   test(...scenario('ACM-05-56', `
     @Priority=2
@@ -1288,9 +1318,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'قبول', 'رفض', 'إحالة' and 'تعليق' on an assigned task is available
     And without tasks:act it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات المهام - tasks:act
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('tasks:act', 'POST', `/tasks/${NO_SUCH_DOCUMENT}/accept`, INVALID_BODY, ['tasks:view']));
 
   test(...scenario('ACM-05-64', `
     @Priority=2
@@ -1385,7 +1413,8 @@ test.describe('ACM-05 Users and Permissions', () => {
         await shell.open(routes.lookups);
         const refusedScreen = page.getByText(/لا تملك صلاحية الوصول|غير مصرح|ليس لديك صلاحية|403/).first();
         const screen = page.getByRole('heading', { name: 'أكواد النظام' }).first();
-        await expect(refusedScreen.or(screen)).toBeVisible({ timeout: 20_000 });
+        // A refused user sees both: the header's 'أكواد النظام' and the refusal (seen live 2026-12-20)
+        await expect(refusedScreen.or(screen).first()).toBeVisible({ timeout: 20_000 });
         return new URL(page.url()).pathname.startsWith(routes.lookups) && (await screen.isVisible()) && !(await refusedScreen.isVisible());
       } finally {
         await context.close();
@@ -1416,9 +1445,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then managing the platform code tables is available
     And without MngCodes it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات أكواد النظام - MngCodes
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('MngCodes', 'PUT', '/config/Department/reorder', INVALID_BODY, []));
 
   test(...scenario('ACM-05-73', `
     @Priority=2
@@ -1468,9 +1495,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then the cover sheet printed for a record is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:coversheet
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('reports:coversheet', 'GET', '/reports/cover-sheet/export?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-78', `
     @Priority=2
@@ -1480,9 +1505,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'تتبّع مسار المستند' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:documenttracking
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('reports:documenttracking', 'GET', `/reports/document-tracking/${NO_SUCH_DOCUMENT}/export`, undefined, reportsBase));
 
   test(...scenario('ACM-05-79', `
     @Priority=2
@@ -1492,9 +1515,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then 'نشاط المستخدم' is offered in the report picker and can be previewed and downloaded
     And every report whose permission the user lacks is not offered
     #Arabic: التحقق من أن كل صلاحية تقارير تُظهر تقريرها فقط - reports:useractivity
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('reports:useractivity', 'GET', '/reports/user-activity?From=2026-12-01&To=2026-12-06', undefined, reportsBase));
 
   test(...scenario('ACM-05-80', `
     @Priority=2
@@ -1554,9 +1575,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then setting which entities a user can manage is available
     And without users:managescopes it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات إدارة المستخدمين - users:managescopes
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('users:managescopes', 'PUT', `/users/${NO_SUCH_DOCUMENT}/document-type-scopes`, INVALID_BODY, ['users:view']));
 
   test(...scenario('ACM-05-86', `
     @Priority=1
@@ -1566,9 +1585,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then managing users of every entity, not only the manager's scope is available
     And without users:manageall it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات إدارة المستخدمين - users:manageall
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('users:manageall', 'POST', `/users/${NO_SUCH_DOCUMENT}/restore`, undefined, ['users:view']));
 
   test(...scenario('ACM-05-87', `
     @Priority=1
@@ -1578,9 +1595,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then granting the full-administrator template to another user is available
     And without users:grantroot it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات إدارة المستخدمين - users:grantroot
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('users:grantroot', 'PUT', `/users/${NO_SUCH_DOCUMENT}/access`, INVALID_BODY, ['users:view']));
 
   test(...scenario('ACM-05-88', `
     @Priority=3
@@ -1590,9 +1605,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then results from every module is available
     And without search:global it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البحث العام وسجل التدقيق والإشعارات - search:global
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), permissionGate('search:global', 'GET', '/search?q=x', undefined, []));
 
   test(...scenario('ACM-05-89', `
     @Priority=3
@@ -1602,9 +1615,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then searching the audit log is available
     And without SearchAudit it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البحث العام وسجل التدقيق والإشعارات - SearchAudit
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), auditGate('SearchAudit'));
 
   test(...scenario('ACM-05-90', `
     @Priority=3
@@ -1614,9 +1625,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then entries of all users, not only the user's own is available
     And without audit:viewall it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البحث العام وسجل التدقيق والإشعارات - audit:viewall
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), auditViewAll);
 
   test(...scenario('ACM-05-91', `
     @Priority=3
@@ -1626,9 +1635,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then managing notification rules is available
     And without notifications:manage it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البحث العام وسجل التدقيق والإشعارات - notifications:manage
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), offeredPermission('notifications:manage'));
 
   test(...scenario('ACM-05-92', `
     @Priority=3
@@ -1638,9 +1645,7 @@ test.describe('ACM-05 Users and Permissions', () => {
     Then searching past notifications is available
     And without SearchNotifications it is hidden or refused (403)
     #Arabic: التحقق من صلاحيات البحث العام وسجل التدقيق والإشعارات - SearchNotifications
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
-  });
+  `), offeredPermission('SearchNotifications'));
 
   test(...scenario('ACM-05-93', `
     @Priority=1

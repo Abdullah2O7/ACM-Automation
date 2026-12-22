@@ -9,8 +9,8 @@ import { autoName, autoUserName } from '../../../src/domain/acm-names';
 import { ReportsPage } from '../../../src/pages/reports/reports.page';
 import { AcmApi } from '../../../src/api/acm-api';
 import { addDays, formatDate, isoDate, today } from '../../../src/utils/core/dates';
-import { createFootballAssociation } from '../../../src/fixtures/club';
-import { directions, documentTypes, reports, reportScreen, routes } from '../../../test-data/acm/acm.data';
+import { createFootballAssociation, useKeptPlainFolder } from '../../../src/fixtures/club';
+import { directions, documentTypes, keptArchive, reports, reportScreen, routes } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-15 - Reports and Audit Log
@@ -100,7 +100,11 @@ const registerAndFindInReport = async (
       const efa = await createFootballAssociation(adminApi, runId, cleanup);
       cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
       const subject = autoName(runId, direction === 'incoming' ? 'إخطار بمواعيد مباريات نادي الحوار' : 'رد نادي الحوار على الاتحاد');
+      // Filed into a folder as the register form does (since December 2026 it always does): the registers list the records
+      // by their archive date, and a record made without a folder is not in them (seen live 2026-12-17)
+      const folder = await adminApi.keptPlainFolder(keptArchive.plainFolder);
       const id = await adminApi.sendCorrespondence({ subject, directionId: directions[direction].id, typeId: documentTypes.letter.id, recipients: [efa] });
+      await adminApi.fileIntoFolder(id, folder.cabinetId);
       return { subject, number: (await adminApi.correspondence(id)).documentNumber ?? '' };
     });
     await signIn('ADMIN');
@@ -255,7 +259,7 @@ test.describe('ACM-15 Reports and Audit Log', () => {
       });
       await then(async () => {
         // e.g. "تاريخ النهاية أسبق من تاريخ البداية." and "التاريخ أحدث من الحد المسموح به." (the date hint "اكتب التاريخ بترتيب ..." is not one)
-        await expect(page.locator('main').getByText(/مطلوب|يجب|لا يمكن|قبل|بعد|غير صالح|أسبق|أحدث|أقدم|المسموح/).filter({ hasNotText: 'اكتب التاريخ بترتيب' }).first(), `a message for ${what}`).toBeVisible();
+        await expect(page.locator('main').getByText(/مطلوب|يجب|لا يمكن|قبل|بعد|غير صالح|أسبق|أحدث|أقدم|المسموح|أدخل تاريخ/).filter({ hasNotText: 'اكتب التاريخ بترتيب' }).first(), `a message for ${what}`).toBeVisible();
         expect(sent === undefined || sent >= 400, `no report should be generated for ${what}`).toBe(true);
       });
     }
@@ -270,8 +274,17 @@ test.describe('ACM-15 Reports and Audit Log', () => {
     And recipients with a system account also receive an in-portal notification
     And the last run status is updated
     #Arabic: التحقق من إرسال ملخص السجل اليومي للمستلمين وإشعار أصحاب الحسابات
-  `), async ({ page, signIn, adminApi, cleanup, newUser, mailIntakePage, asAnotherUser }) => {
-    const member = await given(async () => {
+  `), async ({ page, signIn, adminApi, cleanup, newUser, mailIntakePage, runId }) => {
+    await given(async () => {
+      // The summary is sent only when a correspondence was registered in the last 24 hours; otherwise the screen answers
+      // "لا توجد مراسلات مسجّلة في آخر 24 ساعة، لذلك لم يُرسل الملخص." (seen live 2026-12-19): the case registers one first
+      await createData('register an incoming letter today', async () => {
+        const efa = await createFootballAssociation(adminApi, runId, cleanup);
+        cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+        const folder = await adminApi.keptPlainFolder(keptArchive.plainFolder);
+        const id = await adminApi.sendCorrespondence({ subject: autoName(runId, 'خطاب لملخص السجل اليومي'), directionId: directions.incoming.id, typeId: documentTypes.letter.id, recipients: [efa] });
+        await adminApi.fileIntoFolder(id, folder.cabinetId);
+      });
       const user = await createData('create a user with a system account', () => newUser());
       cleanup(() => adminApi.removeSummaryRecipient(user.email));
       await signIn('ADMIN');
@@ -283,7 +296,6 @@ test.describe('ACM-15 Reports and Audit Log', () => {
         await mailIntakePage.open();
         await mailIntakePage.addSummaryRecipient(testInboxAddress());
       }
-      return user;
     });
     const since = new Date();
     // The page does not show the last run: it is read from the settings the page loads
@@ -308,10 +320,8 @@ test.describe('ACM-15 Reports and Audit Log', () => {
           { message: `the last run status should be updated (before: ${JSON.stringify(before)})`, timeout: 30_000 },
         )
         .toBe(true);
-      const other = await asAnotherUser({ username: member.userName, password: member.password });
-      await other.appShell.open('/tasks');
-      const notifications = await other.appShell.openNotifications();
-      await expect.soft(notifications, 'a recipient with a system account gets an in-portal notification').toContainText(/ملخص/);
+      // No in-portal notification is checked: the summary is sent by e-mail only, notifications carry no mails (the
+      // person's decision 2026-12-20, see accepted-differences.md)
       if (!hasTestInbox()) {
         blocked('the recipients receive the summary e-mail', NO_TEST_INBOX);
       }
@@ -331,46 +341,96 @@ test.describe('ACM-15 Reports and Audit Log', () => {
     Then each action is listed with user, event and timestamp
     #Arabic: التحقق من تسجيل إجراءات المستخدمين في سجل التدقيق والفلترة عليه
   `), async ({ signIn, runId, adminApi, cleanup, newUser, auditPage }) => {
-    const user = await given(async () =>
-      createData('a user signs in, creates, sends and deletes a correspondence', async () => {
+    // The user (a new operator) signs in, saves a draft, sends an internal mail to a second test user, archives a document
+    // into the kept folder (with a template and 'تعديل' for him) and deletes the mail. Everything made is the case's own.
+    const user = await given(() =>
+      createData('a user signs in, creates, sends, archives and deletes', async () => {
+        // a role of the case's own: the operator's mail and archive rights, with deleting mail ('حذف' is not in 'مشغل')
+        const code = autoUserName(runId, 'audit-actions');
+        const roleId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['mailbox:view', 'mailbox:create', 'mailbox:delete', 'archive:view', 'archive:create', 'addressbook:view', 'lookups:view']);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
         const member = await newUser();
-        const efa = await createFootballAssociation(adminApi, runId, cleanup);
+        await adminApi.applyRoleTemplate(member.appUserId, roleId);
+        const colleague = await newUser();
         cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
+        // the kept folder with a template (a folder that held a document is kept by the server): 'تعديل' for the user,
+        // the other users' grants kept, and the list put back afterwards
+        const folder = await useKeptPlainFolder(adminApi);
+        const cabinetId = folder.cabinetId;
+        const before = (JSON.parse((await adminApi.answerOf('GET', `/cabinets/${cabinetId}/permissions`)).text).value ?? []) as Record<string, unknown>[];
+        const keep = before.map((entry) => ({ appUserId: entry.appUserId, canRead: Boolean(entry.canRead), canWrite: Boolean(entry.canWrite), canView: Boolean(entry.canView), canCopy: Boolean(entry.canCopy), includeSubFolders: Boolean(entry.includeSubFolders), canDownload: Boolean(entry.canDownload) }));
+        const granted = await adminApi.answerOf('PUT', `/cabinets/${cabinetId}/permissions`, { permissions: [...keep, { appUserId: member.appUserId, canRead: true, canWrite: true, canView: true, canCopy: false, includeSubFolders: false, canDownload: true }] });
+        expect(granted.status, `the folder access should be saved (${granted.message})`).toBe(200);
+        cleanup(() => adminApi.answerOf('PUT', `/cabinets/${cabinetId}/permissions`, { permissions: keep }));
+        // internal mail is removed for good only when each user who holds a copy deletes and purges it
+        const mine: number[] = [];
+        cleanup(async () => {
+          for (const holder of [member, colleague]) {
+            const own = await AcmApi.as({ username: holder.userName, password: holder.password });
+            try {
+              for (const id of mine) {
+                // the mail may be deleted already: delete (its answer does not matter), then purge
+                await own.answerOf('DELETE', `/correspondence/${id}`);
+                await own.answerOf('DELETE', `/correspondence/${id}/purge`);
+              }
+            } finally {
+              await own.dispose();
+            }
+          }
+        });
         const api = await AcmApi.as({ username: member.userName, password: member.password });
         try {
-          await api.createDraft(autoName(runId, 'مسودة للتدقيق'), documentTypes.letter.id);
-          const sent = await api.sendCorrespondence({ subject: autoName(runId, 'مراسلة للتدقيق'), directionId: directions.outgoing.id, typeId: documentTypes.letter.id, recipients: [efa] });
-          await api.purgeCorrespondence(sent).catch(() => undefined);
+          // 'حفظ كمسودة' on 'البريد الداخلي' > 'رسالة جديدة'
+          const subject = autoName(runId, 'مسودة للتدقيق');
+          const draft = await api.answerOf('POST', '/correspondence', { documentDate: new Date().toISOString(), subject, body: subject, bodyText: subject, isSecure: false, inboxMode: false, saveAsDraft: true, draftModule: 1, initialAttachments: [], recipients: [{ name: colleague.fullName, addressBookEntryId: colleague.personId, mailAddressTypeId: 1 }] });
+          expect(draft.status, `the draft should be saved (${draft.message})`).toBe(200);
+          const draftId = Number(JSON.parse(draft.text).value);
+          mine.push(draftId);
+          const sent = await api.sendCorrespondence({ subject: autoName(runId, 'رسالة للتدقيق'), register: false, recipients: [{ id: colleague.personId, name: colleague.fullName }] });
+          mine.push(sent);
+          const archived = await api.answerOf('POST', '/archive', { documentDate: new Date().toISOString(), subject: autoName(runId, 'وثيقة للتدقيق'), cabinetId, indexValues: [], initialAttachments: [] });
+          expect(archived.status, `the document should be archived (${archived.message})`).toBe(200);
+          const archivedId = Number(JSON.parse(archived.text).value);
+          if (archivedId) {
+            mine.push(archivedId);
+            cleanup(() => adminApi.deleteArchivedDocument(archivedId));
+          }
+          const deleted = await api.answerOf('DELETE', `/correspondence/${sent}`);
+          expect(deleted.status, `the mail should be deleted (${deleted.message})`).toBe(200);
         } finally {
           await api.dispose();
         }
         return member;
       }),
     );
-    await when(async () => {
+    // the entries are written within a minute (some are put together per minute)
+    const rows = await when(async () => {
       await signIn('ADMIN');
-      await auditPage.open();
+      let seen: string[] = [];
+      await expect(async () => {
+        await auditPage.open();
+        await auditPage.filter({ user: user.userName, from: day(-1), to: day(0) });
+        seen = (await auditPage.rows.allInnerTexts()).map((row) => row.split(/\s+/).join(' ').trim()).filter(Boolean);
+        expect(seen.filter((row) => /حذف/.test(row)).length, 'the delete should be listed').toBeGreaterThan(0);
+      }).toPass({ timeout: 150_000, intervals: [10_000] });
+      return seen;
     });
-    const events = await auditPage.eventOptions();
-    for (const event of events) {
-      await when(() => auditPage.filter({ event, user: user.userName, from: day(-1), to: day(0) }));
-      await then(async () => {
-        const rows = await auditPage.rows.allInnerTexts();
-        if (rows.length) {
-          for (const row of rows) {
-            expect(row, `'${event}' rows are the user's`).toContain(user.userName);
-            expect(row, `'${event}' rows have a timestamp`).toMatch(/\d{1,2}:\d{2}/);
-          }
-        }
-        test.info().annotations.push({ type: 'audit', description: `${event}: ${rows.length} row(s)` });
-      });
-    }
     await then(async () => {
-      // The sign-in at least must be there
-      await auditPage.filter({ event: events[0], user: user.userName });
-      await expect(auditPage.rows.filter({ hasText: user.userName }).first(), "the user's sign-in").toBeVisible();
+      test.info().annotations.push({ type: 'audit', description: rows.join(' || ').slice(0, 1500) });
+      const actions: [string, RegExp][] = [
+        ['sign-in', /تسجيل الدخول/],
+        ['create (draft)', /مسودة|إنشاء/],
+        ['send', /إرسال|ارسال/],
+        ['archive', /أرشفة|ارشفة/],
+        ['delete', /حذف/],
+      ];
+      const missing = actions.filter(([, pattern]) => !rows.some((row) => pattern.test(row))).map(([name]) => name);
+      expect(missing, "each of the user's actions should be listed in 'سجل التدقيق'").toEqual([]);
+      for (const row of rows) {
+        expect(row, 'each row names the user').toContain(user.userName);
+        expect(row, 'each row has a time').toMatch(/\d{1,2}:\d{2}/);
+      }
     });
-    test.info().annotations.push({ type: 'note', description: "Archiving is not among the user's actions: the operator's archive set-up depends on ACM-03/04." });
   });
 
   test(...scenario('ACM-15-06', `

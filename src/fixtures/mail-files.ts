@@ -38,6 +38,7 @@ export const formattingIn = (html: string): Record<'bold' | 'italic' | 'underlin
   italic: /<(em|i)\b[^>]*>\s*عبارة مائلة|font-style:\s*italic[^>]*>\s*عبارة مائلة/.test(html),
   underline: /<u\b[^>]*>\s*عبارة مسطرة|underline[^>]*>\s*عبارة مسطرة/.test(html),
   font: /Times New Roman/.test(html),
-  size: /font-size:\s*24px/.test(html),
+  // the editor writes 24 as the CSS keyword x-large (24 px in every browser): seen in the received e-mail 2026-12-20
+  size: /font-size:\s*(24px|x-large)/.test(html),
   red: /#dc2626|rgb\(220,\s*38,\s*38\)/i.test(html),
 });

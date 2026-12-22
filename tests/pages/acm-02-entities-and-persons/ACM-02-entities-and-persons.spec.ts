@@ -144,7 +144,8 @@ test.describe('ACM-02 Entities and Persons', () => {
       // Selectable as 'الجهة المستقبِلة' of an outgoing correspondence
       await correspondenceForm.open();
       await correspondenceForm.chooseDirection(directions.outgoing.label);
-      await correspondenceForm.pickRecipient(externalEntity);
+      // The receiving party of an outgoing record is «موجه إلى» (#to); «الجهة المرسلة» lists the club only (2026-12-21)
+      await correspondenceForm.pickRecipient(externalEntity, correspondenceForm.to);
     });
   });
 

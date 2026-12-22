@@ -8,13 +8,15 @@ import { acmTimeouts } from '../../config/timeouts';
  * الصلاحيات (a count), الحالة ('مفعّل' / 'معطّل'); 'قالب جديد' opens a dialog with #template-code, #template-name-ar,
  * #template-name-en, #template-description, a switch 'معطّل — لا يمكن تطبيقه' and one checkbox per permission
  * (id `permission-<group>-<permission>`), saved with 'إنشاء القالب' ("تم إنشاء القالب").
+ * Renamed 2026-12-17: the screen is 'مجموعات الصلاحيات', 'مجموعة جديدة' opens 'مجموعة صلاحيات جديدة', saved with
+ * 'إنشاء المجموعة' - same meaning, both wordings accepted.
  */
 export class RoleTemplatesPage extends BasePage {
   constructor(page: Page) {
     super(page, 'acm');
   }
 
-  readonly newTemplateButton = this.page.getByRole('button', { name: 'قالب جديد' });
+  readonly newTemplateButton = this.page.getByRole('button', { name: /^(قالب جديد|مجموعة جديدة)$/ });
   readonly dialog = this.page.getByRole('dialog');
 
   async open(): Promise<void> {
@@ -38,8 +40,8 @@ export class RoleTemplatesPage extends BasePage {
       await box.click();
       await expect(box).toHaveAttribute('data-state', 'checked');
     }
-    await this.dialog.getByRole('button', { name: 'إنشاء القالب' }).click();
-    await expect(this.page.getByText('تم إنشاء القالب').first()).toBeVisible();
+    await this.dialog.getByRole('button', { name: /^إنشاء (القالب|المجموعة)$/ }).click();
+    await expect(this.page.getByText(/تم إنشاء (القالب|المجموعة)/).first()).toBeVisible();
   }
 
   /** The list row of a template, by its code. */
