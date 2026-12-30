@@ -152,7 +152,19 @@ labelled «(اختياري)» - bug #1082.
 ## A new entity added while registering is external (the person's decision, 2026-12-20)
 
 An entity added with «اضافة جهة» on «تسجيل وارد» (the sender) or «تسجيل صادر» (the recipient) must be saved as an external
-entity, and «إضافة جهة جديدة» must say so before saving. Today it shows no hint - bug #1083.
+entity, and it is (retested 2026-12-27, both screens). «إضافة جهة جديدة» shows no hint about it, and **none is needed**
+(the person, 2026-12-28; bug #1083).
+
+## The names in 'الحدث' of 2026-12-23 are the right ones (the person's decision, 2026-12-23)
+The site's list was renamed, and its names are now the team's: 'إنهاء مهمة' (was 'إكمال مهمة', #1056), 'إعادة ترتيب أكواد' (was
+'إعادة ترتيب سجلات', #1057), 'فك ارتباط مستخدم' (new, #1076). 'تعيين حالة المستخدم' and 'تفعيل مستخدم' are 'وقف / تفعيل نشاط
+مستخدم', and 'إسناد مهمة' is not an event of its own any more: ACM-16-76, -78 and -83 do not expect them. This replaces the
+decision below **for those three**. The sheet's texts of ACM-16-78 and -83 still name the old events.
+Still wrong: 1009 'تعليم كبريد عشوائي' (#1078) - ACM-16-80 fails on it, ACM-16-76 takes it as the same event.
+
+## 'تفاصيل الحدث' shows the item by its name (the person's decision, 2026-12-23)
+The window's labels are 'القسم' (was 'الخدمة'), 'العنصر' (was 'معرّف العنصر') and, for a created item, 'القيم المسجّلة' (was
+'الحقول المتغيّرة'). 'العنصر' shows the item's name, not its number: accepted, ACM-16-61 checks the name.
 
 ## An audit event must be recorded, not removed from 'الحدث' (the person's decision, 2026-12-21)
 When an action leaves no entry in 'سجل التدقيق', removing its event from the 'الحدث' list is **not** a fix: the action
@@ -168,3 +180,14 @@ When a case fails only because its test user lacks a permission (for example 'م
 December 2026, so no 'المخاطبات الرسمية'), it is not a bug: the test user gets the permission in a role template of its
 own (the shared roles such as 'مشغل' are never changed) and the case checks what it is about. ACM-05-07 and ACM-07-08 do
 this; a user who must not open the register at all (ACM-10-04's outsider) may also be refused the whole screen.
+
+## Decisions of 2026-12-28
+- **ACM-08-30:** the subject of an archived document is not edited; «تعديل الفهرسة» changes its index values only. Not a bug: the
+  case checks the index values and that the subject stays as it was.
+- **ACM-13-09:** the assignee of a task made from an internal mail does not see that mail when they are not in it. Not a bug: the
+  case checks that the task opens and that the mail is not shown to them.
+- **ACM-16-42, 44, 57:** the «النتيجة» filter was removed from «سجل التدقيق» on purpose. 42 and 57 are not applicable; 44 combines and
+  clears the other filters.
+- **ACM-03-16, 07-11, 13-06:** removed on purpose, not applicable: folder access for groups (the field is «المستخدم», users only),
+  internal entities in «موجه إلى» of an outgoing letter, and «خارج المكتب» in «المهام».
+- **ACM-12-02:** «تصفية» was removed from the register on purpose; the case (sheet and test) checks the sorting only.

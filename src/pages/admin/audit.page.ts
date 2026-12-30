@@ -94,14 +94,13 @@ export class AuditPage extends BasePage {
   }
 
   /** What the filters show now: the text boxes' values and the two lists' chosen items. */
-  async filterValues(): Promise<{ user: string; reference: string; from: string; to: string; event: string; outcome: string }> {
+  async filterValues(): Promise<{ user: string; reference: string; from: string; to: string; event: string }> {
     return {
       user: await this.user.inputValue(),
       reference: await this.reference.inputValue(),
       from: await this.from.inputValue(),
       to: await this.to.inputValue(),
       event: (await this.event.innerText()).trim(),
-      outcome: (await this.outcome.innerText()).trim(),
     };
   }
 

@@ -161,7 +161,7 @@ test.describe('ACM-07 Official Correspondence', () => {
     Then the record appears in the 'المسودات' folder
     And the user can open and edit it
     #Arabic: التحقق من حفظ المراسلة كمسودة وإمكانية تعديلها
-  `), async ({ page, signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
     const subject = autoName(runId, 'مسودة مراسلة');
     const edited = `${subject} - معدلة`;
     await given(async () => {
@@ -177,9 +177,8 @@ test.describe('ACM-07 Official Correspondence', () => {
       await registerPage.openFolder('Draft');
       await registerPage.search(subject);
       await expect(registerPage.row(subject), "the draft in 'المسودات'").toHaveCount(1);
-      // An opened draft shows 'تعديل' (seen live 2026-11-16), which gives its form back, editable
+      // An opened draft is its form, editable (since December 2026; it first showed a 'تعديل' button)
       await registerPage.row(subject).click();
-      await page.locator('main').getByRole('button', { name: 'تعديل', exact: true }).click();
       await expect(correspondenceForm.subject).toBeEditable();
       await correspondenceForm.subject.fill(edited);
       const again = await correspondenceForm.saveDraft();
@@ -248,7 +247,7 @@ test.describe('ACM-07 Official Correspondence', () => {
       for (const name of names) {
         await expect(correspondenceForm.attachment(name), `${name} should be attached`).toBeVisible();
       }
-      const result = await correspondenceForm.send();
+      const result = await correspondenceForm.send(180_000);
       expect(result.status, `the correspondence should be sent with its attachments: ${result.error ?? ''}`).toBe(200);
       return result;
     });
@@ -433,6 +432,8 @@ test.describe('ACM-07 Official Correspondence', () => {
       await correspondenceForm.open();
       return madeClub;
     });
+    await when(() => correspondenceForm.chooseDirection(directions.outgoing.label));
+    await then(async () => expect(await correspondenceForm.offersRecipient(club.entityNames.football, correspondenceForm.to), "'موجه إلى' of an outgoing letter should offer 'إدارة الكرة'").toBe(true));
     const sent = await when(async () => {
       await correspondenceForm.fillRegister({ direction: directions.outgoing.label, type: documentTypes.letter.label, correspondent: club.entityNames.football, subject, body: subject });
       return correspondenceForm.send();
@@ -461,7 +462,7 @@ test.describe('ACM-07 Official Correspondence', () => {
     And 'نادي الزمالك' is selected as the sender and is saved in 'الجهات'
     And the record is visible to the persons of 'إدارة الكرة'
     #Arabic: التحقق من تسجيل وارد من جهة جديدة تُضاف أثناء التسجيل وحفظها في الجهات
-  `), async ({ page, signIn, runId, adminApi, cleanup, correspondenceForm, registerPage, asAnotherUser }) => {
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage, asAnotherUser }) => {
     const subject = autoName(runId, 'خطاب من نادي الزمالك');
     const zamalek = autoName(runId, 'نادي الزمالك');
     const club = await given(async () => {
@@ -482,9 +483,9 @@ test.describe('ACM-07 Official Correspondence', () => {
       await correspondenceForm.fillNewEntity({ name: zamalek, email: autoEmail(runId, 'zamalek.club') });
       expect(await correspondenceForm.addAndChoose(), "'نادي الزمالك' should be added").toBeLessThan(300);
       await expect(correspondenceForm.newEntityDialog).toBeHidden();
-      // Directed to 'إدارة الكرة': added as a further recipient ('إضافة نسخة')
-      await page.locator('main').getByRole('button', { name: 'إضافة نسخة', exact: true }).click();
-      await correspondenceForm.pickRecipient(club.entityNames.football, page.locator('main [role="combobox"]').last());
+      // Directed to 'إدارة الكرة' in 'موجه إلى' (mandatory, as 'المجلد' is, since December 2026)
+      await correspondenceForm.pickRecipient(club.entityNames.football, correspondenceForm.to);
+      await correspondenceForm.chooseFolder(keptArchive.plainFolder);
       await correspondenceForm.subject.fill(subject);
       await correspondenceForm.fillBody(subject);
       return correspondenceForm.send();

@@ -312,8 +312,8 @@ export class CorrespondenceFormPage extends BasePage {
   }
 
   /** Clicks 'إرسال' and returns the document id the server gave (POST /api/acm/correspondence), or the error status. */
-  async send(): Promise<{ status: number; documentId?: number; error?: string }> {
-    return this.submit(this.sendButton);
+  async send(timeout: number = acmTimeouts.apiCall): Promise<{ status: number; documentId?: number; error?: string }> {
+    return this.submit(this.sendButton, timeout);
   }
 
   /** Clicks 'حفظ كمسودة' and returns the draft's document id. */
@@ -326,14 +326,14 @@ export class CorrespondenceFormPage extends BasePage {
    * internal message is saved as a draft first, then sent (POST /correspondence/{id}/send) - 'إرسال' on the compose
    * screen waits for that second call and returns its status.
    */
-  private async submit(button: Locator): Promise<{ status: number; documentId?: number; error?: string }> {
+  private async submit(button: Locator, timeout: number = acmTimeouts.apiCall): Promise<{ status: number; documentId?: number; error?: string }> {
     const sendsInTwoSteps = button === this.sendButton && this.page.url().includes('/correspondence/compose');
     const sent = sendsInTwoSteps
       ? this.page.waitForResponse((answer) => /\/api\/acm\/correspondence\/\d+\/send$/.test(new URL(answer.url()).pathname) && answer.request().method() === 'POST')
       : undefined;
     // The save carries the attachments: with a few MB it is answered in 13-20 s (seen 2026-11-17), past the 15 s default
     const [response] = await Promise.all([
-      this.page.waitForResponse((answer) => /\/api\/acm\/correspondence(\/\d+)?$/.test(new URL(answer.url()).pathname) && ['POST', 'PUT'].includes(answer.request().method()), { timeout: acmTimeouts.apiCall }),
+      this.page.waitForResponse((answer) => /\/api\/acm\/correspondence(\/\d+)?$/.test(new URL(answer.url()).pathname) && ['POST', 'PUT'].includes(answer.request().method()), { timeout }),
       button.click(),
     ]);
     const body = (await response.json().catch(() => ({}))) as { value?: number; errorMessage?: string };

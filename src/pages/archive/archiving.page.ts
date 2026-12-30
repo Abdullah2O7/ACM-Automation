@@ -17,7 +17,7 @@ import { acmTimeouts } from '../../config/timeouts';
  *
  * 'الأرشيف': tabs 'المستندات', 'بحث متقدم', 'إدارة المجلد'; the folder tree shows each folder with its documents count;
  * documents are links /secretary/archive/<id>, whose page shows the reference, 'المجلد', 'القالب' and the record.
- * 'بحث متقدم': 'النموذج' (combobox), 'نص البحث' (#archive-advanced-text), 'المجلد' (#archive-advanced-cabinet),
+ * 'بحث متقدم': 'القالب' (combobox; 'النموذج' before December 2026), 'نص البحث' (#archive-advanced-text), 'المجلد' (#archive-advanced-cabinet),
  * #archive-advanced-from / -to, 'بحث', 'مسح'.
  */
 export class ArchivingPage extends BasePage {
@@ -196,9 +196,12 @@ export class ArchivingPage extends BasePage {
     await this.advancedTab.click();
     const panel = this.page.locator('main');
     if (template) {
-      // 'النموذج' shows 'كل النماذج' until one is chosen
-      await panel.getByRole('combobox').filter({ hasText: 'كل النماذج' }).or(panel.getByRole('combobox', { name: 'النموذج' })).first().click();
-      await this.page.getByRole('option', { name: template, exact: true }).click();
+      // 'القالب' shows 'كل القوالب' until one is chosen ('النموذج' / 'كل النماذج' before the build seen 2026-12-27)
+      await panel.getByRole('combobox').filter({ hasText: /كل (القوالب|النماذج)/ }).or(panel.getByRole('combobox', { name: /^(القالب|النموذج)$/ })).first().click();
+      // An option shows the name, then its description or fields count ("<template> 10 حقول فهرسة", seen 2026-12-27). The list
+      // is empty for a user without 'templates:view'
+      const name = template.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      await this.page.getByRole('option', { name: new RegExp(`^\\s*${name}(\\s|$)`) }).first().click();
     }
     if (field && value) {
       const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

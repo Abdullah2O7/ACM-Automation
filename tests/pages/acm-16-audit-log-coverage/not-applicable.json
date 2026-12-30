@@ -9,5 +9,7 @@
   "ACM-16-53": "Not applicable (checked live 2026-12-21): this build has no audit on/off switch - the screen only reads GET /api/audit/config and PUT answers 405.",
   "ACM-16-54": "Not applicable: a developers' check inside the build (every MediatR command publishes an audit event or is on the exempt list); the site and its API do not expose the commands.",
   "ACM-16-55": "Not applicable: it needs a save rolled back inside the server (outbox); nothing on the site or its API can make an accepted save fail.",
-  "ACM-16-87": "Waiting for the person's decision (2026-12-21): the case saves «الإعدادات» (organization settings, daily summary and its recipients, sending mail, logo); the team does not change settings in tests. Built to save each setting with the value it already has."
+  "ACM-16-87": "Waiting for the person's decision (2026-12-21): the case saves «الإعدادات» (organization settings, daily summary and its recipients, sending mail, logo); the team does not change settings in tests. Built to save each setting with the value it already has.",
+  "ACM-16-42": "Not applicable (the person's decision, 2026-12-28): the 'النتيجة' filter was removed from 'سجل التدقيق' on purpose.",
+  "ACM-16-57": "Not applicable (the person's decision, 2026-12-28): the 'النتيجة' filter was removed from 'سجل التدقيق' on purpose."
 }

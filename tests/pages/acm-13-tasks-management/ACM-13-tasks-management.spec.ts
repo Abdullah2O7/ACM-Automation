@@ -8,6 +8,7 @@ import { escapeRegExp } from '../../../src/utils/core/text';
 import { addDays, formatDate, today } from '../../../src/utils/core/dates';
 import { createClub, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
 import { directions, documentTypes, keptName, registryName, roles, subjects, taskColumns } from '../../../test-data/acm/acm.data';
+import { blocked } from '../../../src/utils/core/blocked-step';
 
 //========================================================================
 // ACM-13 - Tasks Management
@@ -205,23 +206,30 @@ test.describe('ACM-13 Tasks Management', () => {
     Then the task shows the 'متأخرة' flag
     And it appears when 'المتأخرة فقط' filter is applied
     #Arabic: التحقق من ظهور علامة متأخرة على المهام المتجاوزة لموعدها
-  `), async ({ signIn, runId, adminApi, cleanup, newUser, tasksPage }) => {
-    const name = autoName(runId, 'مهمة متأخرة');
-    await given(async () => {
-      const member = await createData('create a user to assign it to', () => newUser());
-      cleanup(() => adminApi.deleteTasksMatching(runId));
-      await signIn('ADMIN');
-      await tasksPage.open();
-      await createData('create an open task that ended 3 days ago', () => tasksPage.createTask({ name, priority: PRIORITY, assignee: member.fullName, start: day(-10), due: day(-3), reminder: day(0) }));
-    });
+  `), async ({ page, signIn, tasksPage }) => {
+    // 'التذكير' may not be before today, nor after the end date (December 2026): no overdue task can be made, so an
+    // overdue one that is already there is read (never changed)
+    const cards = page.locator('main').getByText(/(^|· )متأخرة\s*$/);
+    await given(() => signIn('ADMIN'));
     await when(async () => {
       await tasksPage.open();
-      await tasksPage.searchByName(name);
+      await tasksPage.tick('المتأخرة فقط');
     });
     await then(async () => {
-      await expect(tasksPage.task(name), "the 'متأخرة' flag").toContainText('متأخرة');
-      await tasksPage.tick('المتأخرة فقط');
-      await expect(tasksPage.task(name), "listed with 'المتأخرة فقط'").toBeVisible();
+      if (!(await cards.first().waitFor({ timeout: 10_000 }).then(() => true).catch(() => false))) {
+        blocked("an overdue task shows 'متأخرة'", 'no open task is past its end date');
+      }
+      const text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+      const ends = [...text.matchAll(/نهاية المهمة (\d{1,2}) (\S+) (\d{4})( · متأخرة)?/g)];
+      const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      expect(ends.length, "tasks listed with 'المتأخرة فقط'").toBeGreaterThan(0);
+      for (const [shown, date, month, year, flag] of ends) {
+        expect(new Date(Number(year), months.indexOf(month), Number(date)).getTime(), `${shown}: past its end date`).toBeLessThan(today.getTime());
+        expect(flag, `${shown}: flagged 'متأخرة'`).toBeTruthy();
+      }
+      test.info().annotations.push({ type: 'overdue tasks checked', description: String(ends.length) });
     });
   });
 
@@ -239,6 +247,7 @@ test.describe('ACM-13 Tasks Management', () => {
       cleanup(() => adminApi.deleteTasksMatching(runId));
       const away = await asAnotherUser({ username: users.absent.userName, password: users.absent.password });
       await away.tasksPage.open();
+      await expect(away.tasksPage.outOfOfficeButton, "'خارج المكتب' on 'المهام'").toBeVisible();
       const set = await away.tasksPage.setOutOfOffice(users.delegate.fullName, day(0), day(3));
       expect(set.status, "'خارج المكتب' should be saved").toBeLessThan(300);
       return users;
@@ -397,11 +406,14 @@ test.describe('ACM-13 Tasks Management', () => {
       return amr.tasksPage.openTask(name);
     });
     await then(async () => {
-      // A task made from a registered record shows 'المراسلة: <reference>' as a link; the mail's own line is looked for
-      const link = details.getByText(/المراسلة|البريد|#\d+/).or(details.getByText(subject)).first();
-      await expect(link, `the task should show the internal mail it was made from ('${subject}'): its page shows no mail at all (a task made from a registered record shows 'المراسلة: <reference>')`).toBeVisible({ timeout: 10_000 });
-      await link.click();
-      await expect(amr.page.locator('main'), "'عمرو فتحي' should be able to read the mail").toContainText(subject);
+      // The person's decision (2026-12-28): an assignee who is not in the mail does not see it - the sheet's 'the task shows the
+      // mail' is not expected. The task itself opens and names who made it.
+      await expect(details, 'the task should open for its assignee').toContainText(name);
+      await expect(details, 'and name its creator').toContainText('كريم حسن');
+      await expect(details.getByText(subject), "the mail should not be shown to 'عمرو فتحي', who is not in it").toHaveCount(0);
+      await amr.mailboxPage.open();
+      await amr.mailboxPage.search(subject);
+      await expect(amr.page.locator('main').getByText(subject), "nor be in his 'البريد الداخلي'").toHaveCount(0);
     });
   });
 
@@ -476,18 +488,19 @@ test.describe('ACM-13 Tasks Management', () => {
     const deleted = await when(async () => {
       const answer = page.waitForResponse((response) => new RegExp(`/correspondence/${documentId}$`).test(new URL(response.url()).pathname) && response.request().method() === 'DELETE', { timeout: 15_000 })
         .then(async (response) => ({ status: response.status(), text: await response.text().catch(() => '') })).catch(() => undefined);
-      await registerPage.details.getByRole('button', { name: 'حذف', exact: true }).first().click();
-      const confirm = page.getByRole('alertdialog').or(page.getByRole('dialog')).first();
-      if (await confirm.waitFor({ timeout: 5_000 }).then(() => true).catch(() => false)) {
-        await confirm.getByRole('button', { name: /^(حذف|تأكيد|نعم)/ }).last().click();
-      }
-      return answer;
+      // 'حذف' sends at once (no confirmation) and the message goes after a few seconds (seen 2026-12-28): watched from the click on
+      const message = page.locator('[data-sonner-toast], [role="alert"]').filter({ hasText: /مهم/ }).first();
+      const [reply, shown] = await Promise.all([
+        answer,
+        message.waitFor({ timeout: 15_000 }).then(() => message.innerText(), () => ''),
+        registerPage.details.getByRole('button', { name: 'حذف', exact: true }).first().click(),
+      ]);
+      return { ...reply, shown };
     });
     await then(async () => {
       expect(await adminApi.correspondenceIds('Deleted', subject), "the letter should not be moved to 'المحذوفة'").toEqual([]);
-      const shown = page.locator('[data-sonner-toast], [role="alert"], [role="status"], [role="alertdialog"]').filter({ hasText: /\S/ });
-      await expect(shown.first(), `a message should be shown (the server answered ${deleted?.status ?? 'nothing'}: ${deleted?.text.slice(0, 160) ?? '-'})`).toBeVisible({ timeout: 10_000 });
-      await expect(shown.first(), 'the message should say, in Arabic, that the letter has an open task').toContainText(/مهم/);
+      expect(deleted.status, 'the server should refuse it').toBe(400);
+      expect(deleted.shown, 'a clear Arabic message should say that the letter has an open task').toMatch(/لا يمكن حذف.*مهمة مفتوحة/);
     });
   });
 

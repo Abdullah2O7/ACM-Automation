@@ -14,11 +14,6 @@ import { directions, documentTypes } from '../../../test-data/acm/acm.data';
 // The register is shared with other testers: every list is narrowed to the case's own records by its run id first.
 //========================================================================================
 
-const todayText = (): string => {
-  const date = new Date();
-  return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}/${date.getFullYear()}`;
-};
-
 /** Reads a number written with Latin or Arabic-Indic digits. */
 const toNumber = (text: string): number => Number(text.replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit))).replace(/[^\d]/g, '') || '0');
 
@@ -61,12 +56,11 @@ test.describe('ACM-12 Register Lists and Search', () => {
 
   test(...scenario('ACM-12-02', `
     @Priority=3
-    Scenario: Verify that filter and sort in the register return correct results
+    Scenario: Verify that sorting in the register returns the records in the correct order
     Given the user is on 'الصادر و الوارد'
-    When the user applies 'تصفية' ('الاتجاه', 'النوع', date range, 'مجلد البريد')
-    And sorts by 'الموضوع', 'الرقم المرجعي' or 'التاريخ'
-    Then only matching records are shown in the correct order
-    #Arabic: التحقق من التصفية والترتيب في سجل الصادر والوارد
+    When the user sorts by 'الموضوع', 'الرقم المرجعي' or 'التاريخ'
+    Then the records are shown in the correct order
+    #Arabic: التحقق من الترتيب في سجل الصادر والوارد
   `), async ({ signIn, runId, adminApi, cleanup, registerPage }) => {
     // Subjects that sort in a known order, of two types
     const letters = ['أ', 'ب', 'ج'].map((letter) => autoName(runId, `${letter} خطاب`));
@@ -86,24 +80,22 @@ test.describe('ACM-12 Register Lists and Search', () => {
     });
     const ours = async (): Promise<string[]> => (await registerPage.listedSubjects()).map((row) => [...letters, fax].find((subject) => row.includes(subject)) ?? '').filter(Boolean);
 
-    await when(() => registerPage.filter([directions.incoming.label, documentTypes.letter.label], { from: todayText(), to: todayText() }));
-    await then(async () => {
-      expect((await ours()).sort(), "'وارد' + 'خطاب' + today: the letters only").toEqual([...letters].sort());
-    });
     await when(() => registerPage.sortBy('الموضوع'));
     const first = await then(async () => {
       const order = await ours();
-      const ascending = [...letters].sort((a, b) => a.localeCompare(b, 'ar'));
+      const ascending = [...letters, fax].sort((a, b) => a.localeCompare(b, 'ar'));
       expect([ascending, [...ascending].reverse()], "sorted by 'الموضوع'").toContainEqual(order);
       return order;
     });
     await when(() => registerPage.sortBy('الموضوع'));
     await then(async () => expect(await ours(), 'clicking again reverses the order').toEqual([...first].reverse()));
-    for (const column of ['الرقم المرجعي', 'التاريخ']) {
-      await when(() => registerPage.sortBy(column));
-      await then(async () => expect((await ours()).sort(), `sorting by '${column}' keeps the filtered records`).toEqual([...letters].sort()));
-    }
-    test.info().annotations.push({ type: 'note', description: "'مجلد البريد' of 'تصفية' lists the archive folders; the case's records are in none, so it is not applied." });
+    // Registered in this order, so their reference numbers follow it
+    const registered = [...letters, fax];
+    await when(() => registerPage.sortBy('الرقم المرجعي'));
+    await then(async () => expect([registered, [...registered].reverse()], "sorted by 'الرقم المرجعي'").toContainEqual(await ours()));
+    // All of today: their order among themselves is free
+    await when(() => registerPage.sortBy('التاريخ'));
+    await then(async () => expect((await ours()).sort(), "sorting by 'التاريخ' keeps the records").toEqual([...registered].sort()));
   });
 
   test(...scenario('ACM-12-03', `

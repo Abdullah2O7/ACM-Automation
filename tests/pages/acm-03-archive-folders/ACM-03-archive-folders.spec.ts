@@ -153,7 +153,7 @@ const openFolderAdministration = async (page: Page, cabinetId: number, folderNam
 const accessRow = (page: Page, fullName: string, right: 'مشاهدة' | 'تعديل' | 'نقل' | 'عرض/تحميل المرفقات' | 'المجلدات الفرعية') => page.getByRole('checkbox', { name: new RegExp(`${escapeRegExp(fullName)}.*${right}`) });
 const saveAccess = (page: Page) => page.getByRole('main').getByRole('button', { name: 'حفظ', exact: true }).last();
 const grantButton = (page: Page) => page.getByRole('button', { name: 'منح صلاحية' });
-const granteePicker = (page: Page) => page.getByRole('combobox', { name: 'المجموعة أو المستخدم' });
+const granteePicker = (page: Page) => page.getByRole('combobox', { name: /^(المجموعة أو )?المستخدم/ }); // 'المستخدم' since December 2026
 
 test.describe('ACM-03 Archive Folders', () => {
 
@@ -782,9 +782,9 @@ test.describe('ACM-03 Archive Folders', () => {
     });
     await when(async () => {
       await granteePicker(page).click();
-      await page.getByRole('combobox', { name: 'المجموعة أو المستخدم' }).pressSequentially(user.userName).catch(() => undefined);
+      await page.keyboard.type(user.fullName);
       const option = page.getByRole('option', { name: new RegExp(user.fullName) }).first();
-      if (await option.isVisible().catch(() => false)) {
+      if (await option.waitFor({ timeout: 5_000 }).then(() => true).catch(() => false)) {
         await option.click();
         if (await grantButton(page).isEnabled()) {
           await grantButton(page).click();
@@ -884,8 +884,55 @@ test.describe('ACM-03 Archive Folders', () => {
     Then folder Q and its documents are shown
     And without 'cabinets:bypassacl' folder Q is hidden from user D
     #Arabic: التحقق من أن cabinets:bypassacl يتجاوز صلاحيات المجلدات
-  `), async () => {
-    test.fixme(true, 'Not automated yet');
+  `), async ({ browser, adminApi, runId, cleanup, newUser }) => {
+    const subject = autoName(runId, 'مستند مجلد بلا منح');
+    const { folder, userD, plain } = await given(() =>
+      asSetup("folder Q holds a document and has no grant for user D ('cabinets:bypassacl') nor for a user without it", async () => {
+        const kept = await useAccessFolders(adminApi);
+        // The comparison is a second user, not user D with the permission taken away: a role changed on a user who has
+        // already signed in can keep its old rights for a while (seen 2026-12-23)
+        const withBypass = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view', 'cabinets:bypassacl']);
+        const without = await archiveUser({ adminApi, runId, cleanup, newUser }, ['archive:view']);
+        const archived = await archiveInto(adminApi, adminApi, cleanup, kept.first.cabinetId, subject);
+        if (archived.status !== 200) {
+          throw new Error(`ARCHIVE_FAILED: ${archived.status} ${archived.message}`);
+        }
+        const granted = (await grantsOf(adminApi, kept.first.cabinetId)).map((existing) => existing.appUserId);
+        if (granted.includes(withBypass.appUserId) || granted.includes(without.appUserId)) {
+          throw new Error('GRANT_FOUND: the new users should have no grant on the folder.');
+        }
+        return { folder: kept.first, userD: withBypass, plain: without };
+      }),
+    );
+    // What a user gets in 'الأرشيف': the folder in the tree, and the document on the folder's own page
+    const openArchive = async (user: ArchiveUser): Promise<{ folderShown: boolean; documentShown: boolean; tree: string[]; documents: string }> => {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      try {
+        const tab = await context.newPage();
+        await signInTab(tab, { username: user.userName, password: user.password }, { keepToken: false });
+        const answered = tab.waitForResponse((answer) => new URL(answer.url()).pathname.endsWith('/api/acm/cabinets'));
+        await tab.goto(`${process.env.ACM_BASE_URL?.replace(/\/$/, '')}${routes.archive}?cabinet=${folder.cabinetId}`);
+        await answered;
+        const shown = (target: ReturnType<Page['getByText']>): Promise<boolean> =>
+          target.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+        const folderShown = await shown(tab.getByRole('treeitem').getByText(folder.name, { exact: true }).first());
+        const documentShown = await shown(tab.getByRole('main').getByText(subject).first());
+        return { folderShown, documentShown, tree: await foldersSeenBy(user), documents: await documentsSeen(user.api, folder.cabinetId, subject) };
+      } finally {
+        await context.close();
+      }
+    };
+    const seen = await when(async () => ({ userD: await openArchive(userD), plain: await openArchive(plain) }));
+    await then(async () => {
+      expect(seen.userD.tree, "the server should give user D folder Q ('cabinets:bypassacl')").toContain(folder.name);
+      expect(seen.userD.folderShown, "folder Q should be shown to user D in 'الأرشيف'").toBe(true);
+      expect(seen.userD.documents, 'the server should give user D the documents of folder Q').toContain(subject);
+      expect(seen.userD.documentShown, "folder Q's documents should be shown to user D").toBe(true);
+      expect(seen.plain.tree, "without 'cabinets:bypassacl' the server should not give folder Q").not.toContain(folder.name);
+      expect(seen.plain.folderShown, "without 'cabinets:bypassacl' folder Q should be hidden").toBe(false);
+      expect(seen.plain.documents, 'and its documents should not be returned').not.toContain(subject);
+      expect(seen.plain.documentShown, 'and its documents should not be shown').toBe(false);
+    });
   });
 
   test(...scenario('ACM-03-21', `

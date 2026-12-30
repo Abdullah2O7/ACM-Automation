@@ -11,13 +11,14 @@ import { signInTab } from '../../../src/fixtures/session';
 import { credentialsOf } from '../../../src/config/auth-state';
 import { createClub, useKeptArchive, useKeptPlainFolder, createFootballAssociation, credentialsOfPerson } from '../../../src/fixtures/club';
 import type { RegisterPage } from '../../../src/pages/register/register.page';
-import type { ArchivingPage } from '../../../src/pages/archive/archiving.page';
+import { ArchivingPage } from '../../../src/pages/archive/archiving.page';
+import type { IndexField, TemplatesPage } from '../../../src/pages/archive/templates.page';
 import type { MailIntakePage } from '../../../src/pages/admin/mail-intake.page';
 import { expectDoesNotSee, expectReceived } from '../../../src/fixtures/visibility';
 import { hasTestInbox, sendFromTestInbox, testInboxAddress } from '../../../src/utils/mail/test-inbox';
 import { writeTestFile } from '../../../src/utils/core/test-files';
 import { clubFiles, formattedBody, writeClubFiles, type MailFile } from '../../../src/fixtures/mail-files';
-import { directArchive, directions, documentTypes, keptArchive, mailboxFolders, referencePattern, registryName, routes, subjects } from '../../../test-data/acm/acm.data';
+import { directArchive, directions, documentTypes, keptArchive, mailboxFolders, referencePattern, registryName, routes, subjects, templateSettings } from '../../../test-data/acm/acm.data';
 
 //========================================================================
 // ACM-08 - External Intake and Archiving
@@ -236,6 +237,82 @@ const saveArchived = async (form: DirectArchivePage, adminApi: AcmApi, cleanup: 
   return { status: answer?.status(), documentId };
 };
 
+type FieldRulesFixtures = { page: Page; signIn: (who: 'ADMIN') => Promise<void>; runId: string; adminApi: AcmApi; cleanup: Cleanup; templatesPage: TemplatesPage };
+
+/** 'إضافة ملف إلى الأرشيف' on a folder of the case's own whose template has these fields of templateSettings, all optional. */
+const openFormWithFields = async ({ page, signIn, runId, adminApi, cleanup, templatesPage }: FieldRulesFixtures, names: string[]): Promise<DirectArchivePage> => {
+  const known: readonly IndexField[] = [...templateSettings.textFields, ...templateSettings.numberFields, { name: 'تاريخ المتابعة', type: 'تاريخ', mandatory: false }];
+  const fields = names.map((name) => ({ ...(known.find((field) => field.name === name) as IndexField), mandatory: false }));
+  const templateName = autoName(runId, 'قالب قواعد الحقول');
+  const folderName = fieldRulesFolder(runId);
+  cleanup(() => adminApi.deleteArchiveTemplatesMatching(runId));
+  cleanup(() => adminApi.deleteCabinetsMatching(runId));
+  await signIn('ADMIN');
+  await createData("a folder whose template has the case's fields", async () => {
+    await templatesPage.open();
+    await templatesPage.createTemplate({ name: templateName, description: templateSettings.description, fields });
+    await adminApi.createCabinet(folderName, { templateId: await adminApi.archiveTemplateIdNamed(templateName) });
+  });
+  const form = new DirectArchivePage(page);
+  await startFieldRulesDocument(form, runId);
+  return form;
+};
+
+const fieldRulesFolder = (runId: string): string => autoName(runId, 'مجلد قواعد الحقول');
+
+const startFieldRulesDocument = async (form: DirectArchivePage, runId: string): Promise<void> => {
+  await form.open();
+  await form.subject.fill(autoName(runId, 'مستند قواعد الحقول'));
+  await form.chooseFolder(fieldRulesFolder(runId));
+  await expect(form.indexHeading).toBeVisible();
+};
+
+/**
+ * Each wrong value alone (the other fields are optional and empty): refused with a message under its field, nothing saved.
+ * Soft, so that every value is tried; a value that is saved is removed after the case and the form is opened again. Then
+ * the valid values together are saved.
+ */
+const checkIndexValues = async (
+  { form, runId, adminApi, cleanup }: { form: DirectArchivePage; runId: string; adminApi: AcmApi; cleanup: Cleanup },
+  { wrong, valid }: { wrong: [string, string][]; valid: [string, string][] },
+): Promise<void> => {
+  for (const [label, value] of wrong) {
+    const status = await when(async () => {
+      await form.typeIndexValue(label, value);
+      const answer = await form.trySave();
+      const documentId = await DirectArchivePage.documentIdOf(answer);
+      if (documentId) {
+        cleanup(() => adminApi.deleteArchivedDocument(documentId));
+      }
+      return answer?.status();
+    });
+    await then(async () => {
+      expect.soft(status, `'${value}' in '${label}' should not be saved`).not.toBe(200);
+      if (status === 200) {
+        await startFieldRulesDocument(form, runId);
+        return;
+      }
+      const messages = await form.indexFieldErrors(label);
+      test.info().annotations.push({ type: 'message', description: `${label} = ${value}: ${messages.join(' | ') || '(none)'}` });
+      expect.soft(messages.join(' '), `a message under '${label}' for '${value}'`).toMatch(/لا تطابق|صحيح|غير صالح|أدخل|تتجاوز/);
+      await form.indexField(label).fill('');
+    });
+  }
+  const saved = await when(async () => {
+    for (const [label, value] of valid) {
+      await form.typeIndexValue(label, value);
+    }
+    return saveArchived(form, adminApi, cleanup);
+  });
+  await then(async () => {
+    expect(saved.status, 'the valid values should be saved').toBe(200);
+    const stored = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
+    for (const [label, value] of valid.filter(([name]) => !name.startsWith('تاريخ'))) {
+      expect(stored, `'${label}' should keep '${value}'`).toContain(value);
+    }
+  });
+};
+
 type ReceiveFixtures = { signIn: (who: 'ADMIN') => Promise<void>; runId: string; adminApi: AcmApi; cleanup: Cleanup; mailIntakePage: MailIntakePage };
 
 /**
@@ -406,20 +483,27 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       await registerPage.openRecord('Triage', id);
       return id;
     });
-    // Registered ('قبول في الوارد') with no 'النوع' chosen
-    const answer = await when(async () => {
-      const response = page
-        .waitForResponse((reply) => reply.url().includes(`/api/acm/correspondence/${documentId}`) && reply.request().method() !== 'GET', { timeout: 10_000 })
-        .catch(() => undefined);
-      await registerPage.acceptToInboxButton.click();
-      return response;
+    // Registering is 'توجيه داخلي' since December 2026: no 'الاتجاه' / 'النوع' to choose, 'إلى' and 'المجلد' are mandatory
+    // and the record is not registered until both are chosen
+    const dialog = page.getByRole('dialog').filter({ hasText: 'توجيه داخلي' });
+    const confirm = dialog.getByRole('button', { name: 'توجيه داخلي', exact: true });
+    await when(() => registerPage.routeInternallyButton.click());
+    await then(async () => {
+      await expect(dialog.getByText('لم تختر أحدًا بعد.').first(), "the message for the missing 'إلى'").toBeVisible();
+      await expect(confirm, 'nothing chosen: it cannot be registered').toBeDisabled();
+    });
+    await when(async () => {
+      await dialog.getByRole('combobox', { name: /^إلى/ }).click();
+      await page.keyboard.type(internalRecipient);
+      await page.locator('[role="option"]').filter({ hasText: internalRecipient }).first().click();
+      await page.keyboard.press('Escape');
+      await expect(dialog, "'إلى' is chosen").toContainText(internalRecipient);
+      // Enabled once 'إلى' is chosen: 'المجلد' is checked on the click
+      await confirm.click();
     });
     await then(async () => {
-      if (answer) {
-        test.info().annotations.push({ type: 'server answer', description: `${answer.status()} ${(await answer.text()).slice(0, 200)}` });
-      }
-      expect(answer === undefined || (await answerStatus(answer)) >= 400, "registering with no 'النوع' should be refused").toBe(true);
-      await expect(page.locator('main').getByText(/مطلوب|اختر النوع|يجب/).first(), "a message for the missing 'النوع'").toBeVisible();
+      await expect(dialog.getByText(/اختر .*مجلد|المجلد مطلوب|هذا الحقل مطلوب|يجب .*مجلد/).filter({ hasNotText: 'اختر مجلدًا...' }).first(), "a message for the missing 'المجلد'").toBeVisible();
+      await expect(dialog, 'the dialog stays open').toBeVisible();
       expect(await adminApi.correspondenceIds('Triage', subject), "the record stays in 'غير مصنّف'").toContain(documentId);
     });
   });
@@ -724,6 +808,7 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     }
     const spammer = testInboxAddress();
     const subject = autoName(runId, 'رسالة من عنوان محجوب');
+    const startedAt = Date.now();
     // The list is a real setting, and the test inbox must stay allowed for the other cases: take the address out again
     // (only it - the other addresses stay as they were)
     cleanup(() => adminApi.removeSpamAddresses((address) => address.toLowerCase() === spammer.toLowerCase()));
@@ -733,7 +818,8 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       await mailIntakePage.open();
       // 'عناوين السبام' of the first receiving mailbox: one textarea (#spam-addresses), one address per line - the
       // address goes on a new line after the ones already there, so none of them is lost
-      await page.getByRole('button', { name: 'عناوين السبام', exact: true }).first().click();
+      // (the button is 'العناوين المحظورة' since December 2026)
+      await page.getByRole('button', { name: /^(عناوين السبام|العناوين المحظورة)$/ }).first().click();
       const dialog = page.getByRole('dialog');
       const list = dialog.locator('#spam-addresses');
       const current = (await list.inputValue()).trim();
@@ -761,13 +847,13 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       for (const folder of ['Triage', 'All', 'Register'] as const) {
         expect(await adminApi.correspondenceIds(folder, subject), `the blocked e-mail should not be registered (${folder})`).toEqual([]);
       }
-      // 'سجل الاستلام' keeps no subject or sender for a message it did not register: its 'النتيجة' filter is checked
-      await mailIntakePage.open();
-      // The portal's options, in its order (its script, 2026-11-17): all, ingested, rejected - the third is the excluded ones
-      const excluded = (await mailIntakePage.outcomeOptions())[2];
-      expect(excluded, "'النتيجة' of 'سجل الاستلام' should offer the excluded messages").toBeDefined();
-      await mailIntakePage.filterLedger({ outcome: excluded as string });
-      await expect(page.locator('main tbody tr').first(), 'the excluded message should be in the intake log').toBeVisible();
+      // The screen 'سجل الاستلام' is gone since 2026-12-07: the log is read where the portal keeps it (as in ACM-08-11). It
+      // keeps no subject or sender for a message it did not register: an excluded message seen since the case began (its times are UTC, with no 'Z')
+      const answer = await adminApi.answerOf('GET', '/settings/mail-ingestion/messages?PageNumber=1&PageSize=50');
+      expect(answer.status, 'the intake log should answer').toBe(200);
+      const rows = (JSON.parse(answer.text) as { value: { data: { ingestedAt: string; wasIngested: boolean }[] } }).value.data;
+      const excluded = rows.filter((row) => !row.wasIngested && Date.parse(`${row.ingestedAt}Z`) >= startedAt - 60_000);
+      expect(excluded.length, 'the excluded message should be in the intake log').toBeGreaterThan(0);
     });
   });
 
@@ -906,14 +992,15 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       return { documentId: id, before: count };
     });
     await when(async () => {
-      const type = page.locator(`#classify-type-${documentId}`);
-      await type.click();
-      await page.getByRole('option', { name: documentTypes.email.label, exact: true }).click();
-      if (await registerPage.routeInternallyButton.isVisible()) {
-        await registerPage.routeInternallyButton.click();
-        await page.getByRole('dialog').getByRole('button', { name: 'إلغاء', exact: true }).click();
-      }
-      // Leaving without 'قبول في الوارد'
+      // Classifying is 'توجيه داخلي' since December 2026: a recipient chosen, then 'إلغاء'
+      await registerPage.routeInternallyButton.click();
+      const dialog = page.getByRole('dialog').filter({ hasText: 'توجيه داخلي' });
+      await dialog.getByRole('combobox', { name: /^إلى/ }).click();
+      await page.keyboard.type(internalRecipient);
+      await page.locator('[role="option"]').filter({ hasText: internalRecipient }).first().click();
+      await page.keyboard.press('Escape');
+      await dialog.getByRole('button', { name: 'إلغاء', exact: true }).click();
+      await expect(dialog).toBeHidden();
       await registerPage.backButton.click();
     });
     await then(async () => {
@@ -1201,8 +1288,11 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       expect(saved.status, 'with every mandatory index field filled (the optional ones empty) the document should be saved').toBe(200);
       const values = JSON.stringify(await adminApi.archivedDocument(saved.documentId as number));
       expect(values, 'the index values should be kept').toContain(letterNumber);
-      const found = await adminApi.answerOf('POST', '/archive/search', { searchTerm: letterNumber, language: 'ar', pageNumber: 1, pageSize: 20 });
-      expect(found.text, "'بحث متقدم' should find the document by its index value").toContain(subject);
+      // An index value is found by choosing 'القالب' and filling its field; 'نص البحث' does not look in it (seen 2026-12-28)
+      const archivingPage = new ArchivingPage(page);
+      await archivingPage.open();
+      await archivingPage.advancedSearch({ template: keptArchive.template, field: 'رقم خطاب الجهة', value: letterNumber });
+      await expect(archivingPage.documentLinks.filter({ hasText: subject }).first(), "'بحث متقدم' should find the document by its index value").toBeVisible();
     });
   });
 
@@ -1565,8 +1655,85 @@ test.describe('ACM-08 External Intake and Archiving', () => {
     Then the new values are shown and found by 'بحث متقدم'
     And the old values no longer find it
     #Arabic: التحقق من تعديل الملف المؤرشف وتحديث بيانات الفهرسة
-  `), async () => {
-    test.fixme(true, 'Not automated yet: the edit screen of a directly archived document (subject and index values) is not audited yet.');
+  `), async ({ asAnotherUser, adminApi, runId, cleanup, newUser }) => {
+    const NOTES = 'ملاحظات الأرشفة';
+    const digits = runId.replace(/\D/g, '');
+    const old = { subject: autoName(runId, 'وثيقة قبل التعديل'), value: `OLD-${digits}` };
+    const changed = { value: `NEW-${digits}` };
+    const { user, documentId } = await given(() =>
+      createData("archive a document with an index value into a folder where the user has 'تعديل'", async () => {
+        // 'templates:view': without it 'بحث متقدم' > 'القالب' offers no template, so no index field to search by
+        const kept = await useKeptPlainFolder(adminApi);
+        const code = autoName(runId, 'archive-edit').replace(/[^\w-]/g, '-');
+        const templateId = await adminApi.createRoleTemplate(code, `قالب صلاحيات - ${code}`, ['archive:view', 'archive:create', 'templates:view']);
+        cleanup(() => adminApi.deleteRoleTemplate(code));
+        const made = await newUser();
+        await adminApi.applyRoleTemplate(made.appUserId, templateId);
+        await adminApi.grantFolder(kept.cabinetId, made.appUserId, cleanup);
+        const other = await asAnotherUser({ username: made.userName, password: made.password });
+        try {
+          const form = new DirectArchivePage(other.page);
+          await form.open();
+          await form.subject.fill(old.subject);
+          await form.chooseFolder(kept.name);
+          await form.indexField(NOTES).fill(old.value);
+          const saved = await saveArchived(form, adminApi, cleanup);
+          if (!saved.documentId) {
+            throw new Error(`ARCHIVE_FAILED: ${saved.status}`);
+          }
+          return { user: made, documentId: saved.documentId };
+        } finally {
+          await other.close();
+        }
+      }),
+    );
+    const other = await asAnotherUser({ username: user.userName, password: user.password });
+    try {
+      const main = other.page.getByRole('main');
+      const archivingPage = new ArchivingPage(other.page);
+      // 'بحث متقدم' by the template's field (an index value is not found by the free text)
+      const search = async (by: { value: string }): Promise<string[]> => {
+        await archivingPage.open();
+        await archivingPage.advancedSearch({ template: keptArchive.optionalTemplate, field: NOTES, value: by.value });
+        await expect(other.page.getByRole('main').getByRole('progressbar')).toHaveCount(0);
+        await archivingPage.documentLinks.first().waitFor({ timeout: 5_000 }).catch(() => undefined);
+        return archivingPage.documentLinks.evaluateAll((links) => links.map((link) => link.getAttribute('href') ?? ''));
+      };
+      const itself = `${routes.archive}/${documentId}`;
+      await given(async () => {
+        expect(await search({ value: old.value }), "before the edit 'بحث متقدم' should find the document by its value").toContain(itself);
+      });
+      // 'تعديل الفهرسة' opens the dialog 'تعديل قيم الفهرسة' ("تُحفَظ القيم على قالب المستند الحالي وفي مجلده نفسه."): the
+      // template's fields, 'إلغاء', 'حفظ' -> PUT /archive/{id}/index-values, then "تم حفظ قيم الفهرسة." (seen 2026-12-27)
+      const { status, subjectEditable } = await when(async () => {
+        await other.page.goto(`${process.env.ACM_BASE_URL?.replace(/\/$/, '')}${routes.archive}/${documentId}`);
+        await main.getByRole('button', { name: 'تعديل الفهرسة', exact: true }).click();
+        const dialog = other.page.getByRole('dialog', { name: 'تعديل قيم الفهرسة' });
+        const field = dialog.getByRole('textbox', { name: NOTES });
+        await expect(field, 'the dialog should open with the present value').toHaveValue(old.value);
+        // The person's decision (2026-12-28): the subject of an archived document is not edited, only its index values
+        const editable = (await dialog.getByRole('textbox', { name: /^الموضوع/ }).count()) > 0;
+        await field.fill(changed.value);
+        const [answer] = await Promise.all([
+          other.page.waitForResponse((reply) => reply.url().includes(`/api/acm/archive/${documentId}`) && reply.request().method() === 'PUT'),
+          dialog.getByRole('button', { name: 'حفظ', exact: true }).click(),
+        ]);
+        return { status: await answerStatus(answer), subjectEditable: editable };
+      });
+      await then(async () => {
+        expect(status, 'the edit should be saved').toBe(200);
+        await other.page.reload();
+        await expect(main.getByText(changed.value, { exact: true }), 'the new index value should be shown').toBeVisible();
+        await expect(main.getByText(old.value, { exact: true }), 'the old index value should no longer be shown').toHaveCount(0);
+        expect(await search({ value: changed.value }), "'بحث متقدم' should find the document by its new value").toContain(itself);
+        expect(await search({ value: old.value }), 'the old value should no longer find it').not.toContain(itself);
+        expect(subjectEditable, "the subject should not be editable (decision 2026-12-28): 'تعديل قيم الفهرسة' has the index fields only").toBe(false);
+        await other.page.goto(`${process.env.ACM_BASE_URL?.replace(/\/$/, '')}${itself}`);
+        await expect(main.getByRole('heading', { name: old.subject }).first(), 'the subject should stay as it was').toBeVisible();
+      });
+    } finally {
+      await other.close();
+    }
   });
 
   test(...scenario('ACM-08-31', `
@@ -1867,6 +2034,65 @@ test.describe('ACM-08 External Intake and Archiving', () => {
       const added = (await mailboxIds()).filter((id) => !before.includes(id));
       expect(added, `routing should add no copy of '${subject}' to the admin's internal mail ('${mailboxFolders.inbox}' / '${mailboxFolders.sent}'), but it added ${added.join(', ')}`).toEqual([]);
     });
+  });
+
+  test(...scenario('ACM-08-41', `
+    @Priority=1
+    Scenario: Verify that a text index field accepts only the characters its 'نوع المدخلات' allows when archiving
+    Given a folder's template has the text fields 'رقم القيد' (أرقام فقط), 'اسم المندوب' (حروف فقط) and 'رقم خطاب الجهة' (أرقام وحروف)
+    When the user archives a document into it with letters in 'رقم القيد', digits in 'اسم المندوب' or symbols in 'رقم خطاب الجهة'
+    Then each wrong value is refused with a message under its field and the document is not saved
+    And with digits, letters, and digits and letters in their fields the document is saved
+    #Arabic: التحقق من أن حقل الفهرسة النصي يقبل فقط نوع المدخلات المحدد له (أرقام فقط، حروف فقط، أرقام وحروف) عند الأرشفة
+  `), async ({ page, signIn, runId, adminApi, cleanup, templatesPage }) => {
+    const form = await given(() => openFormWithFields({ page, signIn, runId, adminApi, cleanup, templatesPage }, ['رقم القيد', 'اسم المندوب', 'رقم خطاب الجهة']));
+    await checkIndexValues({ form, runId, adminApi, cleanup }, { wrong: [['رقم القيد', 'abc'], ['رقم القيد', 'محمد'], ['رقم القيد', '12ab'], ['اسم المندوب', '123'], ['اسم المندوب', 'محمد12'], ['رقم خطاب الجهة', '@#$%']], valid: [['رقم القيد', '12345'], ['اسم المندوب', 'محمد'], ['رقم خطاب الجهة', 'EFA12']] });
+  });
+
+  test(...scenario('ACM-08-42', `
+    @Priority=2
+    Scenario: Verify that phone number and e-mail index fields accept only their format when archiving
+    Given a folder's template has the text fields 'هاتف المندوب' (رقم هاتف) and 'بريد المندوب' (بريد إلكتروني)
+    When the user archives a document into it with 'abcdef' or '12' in 'هاتف المندوب', or 'abc' or '12345' in 'بريد المندوب'
+    Then each wrong value is refused with a message under its field and the document is not saved
+    And with a phone number and an e-mail address the document is saved
+    #Arabic: التحقق من أن حقلي رقم الهاتف والبريد الإلكتروني في الفهرسة يقبلان الصيغة الصحيحة فقط عند الأرشفة
+  `), async ({ page, signIn, runId, adminApi, cleanup, templatesPage }) => {
+    const form = await given(() => openFormWithFields({ page, signIn, runId, adminApi, cleanup, templatesPage }, ['هاتف المندوب', 'بريد المندوب']));
+    await checkIndexValues({ form, runId, adminApi, cleanup }, { wrong: [['هاتف المندوب', 'abcdef'], ['هاتف المندوب', '12'], ['بريد المندوب', 'abc'], ['بريد المندوب', '12345']], valid: [['هاتف المندوب', '01012345678'], ['بريد المندوب', 'delegate@example.com']] });
+  });
+
+  test(...scenario('ACM-08-43', `
+    @Priority=2
+    Scenario: Verify that 'أقصى طول' and 'أقصى قيمة' of index fields are enforced when archiving
+    Given a folder's template has 'رقم القيد' (أقصى طول 10), 'عدد الصفحات' (رقم صحيح, أقصى قيمة 500) and 'القيمة المالية' (رقم عشري, أقصى قيمة 100000.5)
+    When the user types 12 digits in 'رقم القيد'
+    Then only the first 10 are kept
+    When the user archives a document with 501 in 'عدد الصفحات' or 100001 in 'القيمة المالية'
+    Then each value is refused with a message naming the maximum and the document is not saved
+    And with the maximum length and the maximum values the document is saved
+    #Arabic: التحقق من تطبيق أقصى طول وأقصى قيمة لحقول الفهرسة عند الأرشفة
+  `), async ({ page, signIn, runId, adminApi, cleanup, templatesPage }) => {
+    const form = await given(() => openFormWithFields({ page, signIn, runId, adminApi, cleanup, templatesPage }, ['رقم القيد', 'عدد الصفحات', 'القيمة المالية']));
+    await when(() => form.typeIndexValue('رقم القيد', '123456789012'));
+    await then(async () => {
+      await expect(form.indexField('رقم القيد'), 'only 10 characters are kept').toHaveValue('1234567890');
+      await form.indexField('رقم القيد').fill('');
+    });
+    await checkIndexValues({ form, runId, adminApi, cleanup }, { wrong: [['عدد الصفحات', '501'], ['القيمة المالية', '100001']], valid: [['رقم القيد', '1234567890'], ['عدد الصفحات', '500'], ['القيمة المالية', '100000.5']] });
+  });
+
+  test(...scenario('ACM-08-44', `
+    @Priority=1
+    Scenario: Verify that a wrong date in an optional index field is refused when archiving
+    Given a folder's template has the optional date field 'تاريخ المتابعة'
+    When the user archives a document into it with 'abc' or '31/02/2026' in 'تاريخ المتابعة'
+    Then each wrong value is refused with a message under the field and the document is not saved
+    And with '25/12/2026' the document is saved
+    #Arabic: التحقق من رفض التاريخ غير الصحيح في حقل فهرسة اختياري عند الأرشفة
+  `), async ({ page, signIn, runId, adminApi, cleanup, templatesPage }) => {
+    const form = await given(() => openFormWithFields({ page, signIn, runId, adminApi, cleanup, templatesPage }, ['تاريخ المتابعة']));
+    await checkIndexValues({ form, runId, adminApi, cleanup }, { wrong: [['تاريخ المتابعة', 'abc'], ['تاريخ المتابعة', '31/02/2026']], valid: [['تاريخ المتابعة', '25/12/2026']] });
   });
 });
 

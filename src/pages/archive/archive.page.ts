@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect } from '@playwright/test';
 import { BasePage } from '../base.page';
+import { escapeRegExp } from '../../utils/core/text';
 import { answerStatus } from '../../utils/core/answer-status';
 import { acmTimeouts } from '../../config/timeouts';
 
@@ -95,7 +96,11 @@ export class ArchivePage extends BasePage {
     await this.page.getByRole('tab', { name: 'إدارة المجلد', exact: true }).click();
     const picker = this.page.locator('#cabinet-template');
     await picker.click();
-    await this.saved('PUT', () => this.page.getByRole('option', { name: templateName, exact: true }).click());
+    // Since the build of 2026-12-22 (bug #867) the list has a search box, and each option also says its fields count
+    // ("<template> 3 حقول فهرسة", "حقل فهرسة واحد", "لا حقول فهرسة")
+    await this.page.getByPlaceholder('ابحث باسم القالب').last().fill(templateName);
+    const option = this.page.getByRole('option', { name: new RegExp(`^\\s*${escapeRegExp(templateName)}\\s*(\\S+ )?(حقل|حقلا|حقول) فهرسة`) });
+    await this.saved('PUT', () => option.click());
     await expect(picker).toContainText(templateName);
     await this.page.getByRole('tab', { name: 'المستندات', exact: true }).click();
   }

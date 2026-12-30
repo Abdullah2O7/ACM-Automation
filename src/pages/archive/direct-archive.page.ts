@@ -87,6 +87,29 @@ export class DirectArchivePage extends BasePage {
     await this.page.getByRole('option', { name: value, exact: true }).click();
   }
 
+  /** Types a value into an index field as a person does, then leaves the field. */
+  async typeIndexValue(label: string, value: string): Promise<void> {
+    await this.indexField(label).fill('');
+    await this.indexField(label).pressSequentially(value);
+    await this.indexField(label).blur();
+  }
+
+  /** The error under an index field, without its hint ("بحد أقصى 500", "المتوقع: رقم هاتف", "اكتب التاريخ بترتيب ..."). */
+  async indexFieldErrors(label: string): Promise<string[]> {
+    const texts = await this.indexField(label).evaluate((input) =>
+      (input.getAttribute('aria-describedby') ?? '').split(/\s+/).map((id) => (id ? (document.getElementById(id)?.textContent ?? '') : '').trim()),
+    );
+    return texts.filter((text) => text && !/^(بحد أقصى|المتوقع|اكتب التاريخ)/.test(text));
+  }
+
+  /** 'حفظ' of data that should be refused: the server's answer, or undefined when nothing was sent within 5 seconds. */
+  async trySave(): Promise<Response | undefined> {
+    const isSave = (url: string, method: string): boolean => /\/api\/acm\/archive(\?|$)/.test(url) && method === 'POST';
+    const sent = this.page.waitForRequest((request) => isSave(request.url(), request.method()), { timeout: 5_000 }).catch(() => undefined);
+    await this.saveButton.click();
+    return (await (await sent)?.response()) ?? undefined;
+  }
+
   async attach(...files: string[]): Promise<void> {
     await this.fileInput.setInputFiles(files);
   }

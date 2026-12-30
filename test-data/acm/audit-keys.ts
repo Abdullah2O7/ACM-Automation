@@ -106,6 +106,7 @@ export const auditEventKeys: readonly (readonly [number, string])[] = [
   [1094, 'AcmUnassignTask'],
   [1095, 'AcmActOnBehalf'],
   [1098, 'AcmRequeueOutbox'],
+  [1099, 'AcmUnlinkUser'],
 ];
 
 export const auditObjectKeys: readonly (readonly [number, string])[] = [

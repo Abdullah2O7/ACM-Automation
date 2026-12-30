@@ -252,7 +252,7 @@ test.describe('ACM-02 Entities and Persons', () => {
       await expect(entitiesPage.details(), "'نوع الجهة' external").toContainText(entityType.external);
       await correspondenceForm.open();
       await correspondenceForm.chooseDirection(directions.outgoing.label);
-      await correspondenceForm.pickRecipient(committee);
+      await correspondenceForm.pickRecipient(committee, correspondenceForm.to);
     });
   });
 

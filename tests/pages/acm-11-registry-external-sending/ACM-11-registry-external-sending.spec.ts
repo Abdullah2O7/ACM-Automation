@@ -1,6 +1,4 @@
-import type { Page } from '@playwright/test';
 import { expect, test } from '../../../src/fixtures/acm.fixture';
-import type { MailboxPage } from '../../../src/pages/mailbox/mailbox.page';
 import type { CorrespondenceFormPage } from '../../../src/pages/register/correspondence-form.page';
 import { given, scenario, then, when } from '../../../src/utils/core/scenario-test';
 import { createData } from '../../../src/utils/core/setup-step';
@@ -40,26 +38,70 @@ const requestToRegistry = async (adminApi: AcmApi, karim: { username: string; pa
   }
 };
 
-/**
- * Seen live (2026-11-17): a request sent to 'السجل / Registry' reaches the Registry's 'البريد الداخلي' only, and offers
- * there 'رد', 'رد على الجميع', 'إعادة إرسال', 'حذف' and 'مهمة جديدة' - no action registers it as an outgoing record.
- * 'بانتظار التسجيل' (?folder=Register) holds intake e-mails and outgoing records not yet sent ('إرسال بالبريد').
- */
-const NO_REGISTER_ACTION =
-  "the portal offers no action to register an internal request: the request sent to 'السجل / Registry' reaches the Registry's 'البريد الداخلي' only, with 'رد', 'رد على الجميع', 'إعادة إرسال', 'حذف' (seen live 2026-11-17) - the Registry flow is to be confirmed with the team";
-const registerAction = (page: Page) => page.locator('main').getByRole('button', { name: /^(تسجيل|قيد|تسجيل كصادر|تسجيل وإرسال)$/ }).first();
-
-/** The Registry opens the pending request and starts registering it as outgoing e-mail (BLOCKED while no action exists). */
-const startRegistering = async (page: Page, mailboxPage: MailboxPage, correspondenceForm: CorrespondenceFormPage, subject: string): Promise<void> => {
-  await mailboxPage.open();
-  await mailboxPage.search(subject);
-  await mailboxPage.openMessage(subject);
-  if (!(await registerAction(page).waitFor({ timeout: 5_000 }).then(() => true).catch(() => false))) {
-    blocked('the Registry registers the request as outgoing', NO_REGISTER_ACTION);
+/** The test inbox's plus-address for an entity of the case (a made-up address when this computer has no test inbox). */
+const outsideAddress = (runId: string, label: string): string => {
+  if (!hasTestInbox()) {
+    return autoEmail(runId, label);
   }
-  await registerAction(page).click();
+  const [local, domain] = testInboxAddress().split('@');
+  return `${local}+${label}@${domain}`;
+};
+
+/**
+ * The Registry registers the pending request ('تسجيل الصادر'), then sends the record to `recipient` ('إرسال بالبريد' >
+ * 'إضافة من الجهات') - the flow of ACM-11-02. Checks the reference number, that the record is sent to that recipient only,
+ * and that the e-mail reaches `address`.
+ */
+const registerAndSend = async (
+  { registerPage, adminApi }: { registerPage: RegisterPage; adminApi: AcmApi },
+  { requestId, subject, recipient, address }: { requestId: number; subject: string; recipient: string; address: string },
+): Promise<void> => {
+  const since = new Date();
+  const registered = await when(async () => {
+    await registerPage.openRegistryRequest(requestId);
+    return registerPage.registerRequest(requestId, { type: documentTypes.email.label, folder: keptArchive.plainFolder });
+  });
+  const outgoingId = await then(async () => {
+    expect(registered.status, `'تسجيل الصادر' should register it: ${registered.error ?? ''}`).toBe(200);
+    expect(registered.reference, 'the outgoing reference number').toMatch(referencePattern.outgoing);
+    const [id] = await adminApi.correspondenceIds('Outbox', subject);
+    expect(id, "the registered record should be in 'الصادر'").toBeDefined();
+    return id as number;
+  });
+  await when(async () => {
+    await registerPage.openRecord('Outbox', outgoingId);
+    return registerPage.sendByMail(recipient);
+  });
+  await then(async () => {
+    await expect
+      .poll(async () => (await adminApi.dispatchesOf(outgoingId)).map((dispatch) => String(dispatch.status)).join(','), { message: "the e-mail should be sent ('سجل الإرسال': Sent)", timeout: 60_000 })
+      .toContain('Sent');
+    const dispatches = await adminApi.dispatchesOf(outgoingId);
+    test.info().annotations.push({ type: 'dispatch', description: JSON.stringify(dispatches).slice(0, 400) });
+    expect(dispatches.length, 'one e-mail should be sent').toBe(1);
+    expect((dispatches[0].to as unknown[]).length, 'to one recipient only').toBe(1);
+    expect(JSON.stringify(dispatches[0].to), `it should go to '${recipient}'`).toContain(recipient);
+    if (!hasTestInbox()) {
+      blocked(`'${recipient}' receives the e-mail`, NO_TEST_INBOX);
+    }
+    const mail = await waitForTestInboxMail(subject, { since });
+    expect(mail, `the e-mail '${subject}' should reach ${address}`).toBeDefined();
+    expect(mail?.to, 'the e-mail should be addressed to it').toContain(address);
+    expect(`${mail?.text} ${mail?.html}`, "with the request's text").toContain(subject);
+  });
+};
+
+/**
+ * 'اضافة جهة' of the register form ('صادر', 'بريد الكترونى'): the new external entity is added there. A Registry request's
+ * own screen has no such button (seen live 2026-12-28): 'إرسال بالبريد' only offers the entities that are already in 'الجهات'.
+ */
+const addEntityOnRegisterForm = async (correspondenceForm: CorrespondenceFormPage, entity: { name: string; email: string }): Promise<number | undefined> => {
+  await correspondenceForm.open();
   await correspondenceForm.chooseDirection(directions.outgoing.label);
   await correspondenceForm.chooseType(documentTypes.email.label);
+  await correspondenceForm.openAddEntity();
+  await correspondenceForm.fillNewEntity(entity);
+  return correspondenceForm.addAndChoose();
 };
 
 type SendFixtures = { signIn: (who: 'ADMIN') => Promise<void>; runId: string; adminApi: AcmApi; cleanup: (step: () => Promise<unknown>) => void; correspondenceForm: CorrespondenceFormPage; registerPage: RegisterPage };
@@ -301,33 +343,25 @@ test.describe('ACM-11 Registry External Sending', () => {
     And 'نادي الإسماعيلي' receives the email with the same subject, body and attachments
     And 'نادي الإسماعيلي' is saved in 'الجهات' as external
     #Arabic: التحقق من إرسال السجل بريداً خارجياً لجهة غير مسجلة في النظام بعد إضافتها
-  `), async ({ page, signIn, runId, adminApi, cleanup, mailboxPage, correspondenceForm, registerPage }) => {
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm, registerPage }) => {
     const subject = autoName(runId, 'طلب ودية تحضيرية');
-    const ismaily = autoName(runId, 'نادي الإسماعيلي');
-    await given(async () => {
-      await createData('create the club with users and كريم حسن\'s request', async () => {
+    const ismaily = { name: autoName(runId, 'نادي الإسماعيلي'), email: outsideAddress(runId, 'ismaily.club') };
+    const requestId = await given(async () => {
+      const id = await createData('create the club with users and كريم حسن\'s request', async () => {
         const club = await createClub(adminApi, runId, cleanup, { withUsers: true });
-        cleanup(() => adminApi.deleteAddressBookMatching(ismaily));
+        cleanup(() => adminApi.deleteAddressBookMatching(ismaily.name));
         cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
-        await requestToRegistry(adminApi, credentialsOfPerson(club.person('كريم حسن')), subject);
+        return requestToRegistry(adminApi, credentialsOfPerson(club.person('كريم حسن')), subject);
       });
       await signIn('ADMIN');
+      return id;
     });
-    const sent = await when(async () => {
-      await startRegistering(page, mailboxPage, correspondenceForm, subject);
-      await correspondenceForm.openAddEntity();
-      await correspondenceForm.fillNewEntity({ name: ismaily, email: autoEmail(runId, 'ismaily.club') });
-      expect(await correspondenceForm.addAndChoose(), `'${ismaily}' should be added`).toBeLessThan(300);
-      return correspondenceForm.send();
-    });
+    const added = await when(() => addEntityOnRegisterForm(correspondenceForm, ismaily));
     await then(async () => {
-      expect(sent.status, `the Registry should send it: ${sent.error ?? ''}`).toBe(200);
-      await registerPage.openRecord('Outbox', sent.documentId as number);
-      expect(await registerPage.referenceNumber(), 'the outgoing reference number').toMatch(referencePattern.outgoing);
-      await expect(registerPage.details, "the status 'تم الإرسال الخارجي'").toContainText('تم الإرسال الخارجي');
-      expect(await adminApi.recipientId(ismaily), `'${ismaily}' is saved in 'الجهات'`).toBeGreaterThan(0);
-      blocked(`'${ismaily}' receives the e-mail`, NO_TEST_INBOX);
+      expect(added, `'${ismaily.name}' should be added`).toBeLessThan(300);
+      expect(await adminApi.recipientId(ismaily.name), `'${ismaily.name}' is saved in 'الجهات'`).toBeGreaterThan(0);
     });
+    await registerAndSend({ registerPage, adminApi }, { requestId, subject, recipient: ismaily.name, address: ismaily.email });
   });
 
   test(...scenario('ACM-11-05', `
@@ -339,31 +373,22 @@ test.describe('ACM-11 Registry External Sending', () => {
     Then it gets a reference number in format YYYY/N/O
     And the email is delivered to 'competitions.committee@example.com' only
     #Arabic: التحقق من إرسال السجل بريداً خارجياً للجنة المسابقات التابعة للاتحاد
-  `), async ({ page, signIn, runId, adminApi, cleanup, mailboxPage, correspondenceForm, registerPage }) => {
+  `), async ({ signIn, runId, adminApi, cleanup, registerPage }) => {
     const subject = autoName(runId, 'طلب تعديل موعد مباراة الأسبوع العاشر');
-    const committee = autoName(runId, 'لجنة المسابقات');
-    await given(async () => {
-      await createData('create the club with users, لجنة المسابقات and كريم حسن\'s request', async () => {
+    const committee = { name: autoName(runId, 'لجنة المسابقات'), email: outsideAddress(runId, 'competitions.committee') };
+    const requestId = await given(async () => {
+      const id = await createData('create the club with users, لجنة المسابقات and كريم حسن\'s request', async () => {
         const club = await createClub(adminApi, runId, cleanup, { withUsers: true });
         const efa = await createFootballAssociation(adminApi, runId, cleanup);
-        const committeeId = await adminApi.createEntity(committee, { type: 2, parentId: efa.id, email: autoEmail(runId, 'competitions.committee') });
+        const committeeId = await adminApi.createEntity(committee.name, { type: 2, parentId: efa.id, email: committee.email });
         cleanup(() => adminApi.deleteAddressBookEntry(committeeId));
         cleanup(() => adminApi.purgeCorrespondenceMatching(runId));
-        await requestToRegistry(adminApi, credentialsOfPerson(club.person('كريم حسن')), subject);
+        return requestToRegistry(adminApi, credentialsOfPerson(club.person('كريم حسن')), subject);
       });
       await signIn('ADMIN');
+      return id;
     });
-    const sent = await when(async () => {
-      await startRegistering(page, mailboxPage, correspondenceForm, subject);
-      await correspondenceForm.pickRecipient(committee);
-      return correspondenceForm.send();
-    });
-    await then(async () => {
-      expect(sent.status, `the Registry should send it: ${sent.error ?? ''}`).toBe(200);
-      await registerPage.openRecord('Outbox', sent.documentId as number);
-      expect(await registerPage.referenceNumber(), 'the outgoing reference number').toMatch(referencePattern.outgoing);
-      blocked(`the e-mail is delivered to '${committee}' only`, NO_TEST_INBOX);
-    });
+    await registerAndSend({ registerPage, adminApi }, { requestId, subject, recipient: committee.name, address: committee.email });
   });
 
   test(...scenario('ACM-11-06', `
@@ -374,7 +399,7 @@ test.describe('ACM-11 Registry External Sending', () => {
     Then 'أدخل بريدًا إلكترونيًا صحيحًا' is displayed
     And the correspondence stays pending at the Registry and is not sent
     #Arabic: التحقق من منع الإرسال الخارجي لجهة جديدة ببريد إلكتروني غير صحيح
-  `), async ({ page, signIn, runId, adminApi, cleanup, mailboxPage, correspondenceForm }) => {
+  `), async ({ signIn, runId, adminApi, cleanup, correspondenceForm }) => {
     const subject = autoName(runId, 'طلب من إدارة الكرة');
     const ismaily = autoName(runId, 'نادي الإسماعيلي');
     const requestId = await given(async () => {
@@ -387,12 +412,7 @@ test.describe('ACM-11 Registry External Sending', () => {
       await signIn('ADMIN');
       return id;
     });
-    const added = await when(async () => {
-      await startRegistering(page, mailboxPage, correspondenceForm, subject);
-      await correspondenceForm.openAddEntity();
-      await correspondenceForm.fillNewEntity({ name: ismaily, email: 'ismaily.club@@example' });
-      return correspondenceForm.addAndChoose();
-    });
+    const added = await when(() => addEntityOnRegisterForm(correspondenceForm, { name: ismaily, email: 'ismaily.club@@example' }));
     await then(async () => {
       expect(added, 'an entity with that e-mail should not be added').toBeUndefined();
       await expect(correspondenceForm.newEntityDialog.getByText('أدخل بريدًا إلكترونيًا صحيحًا').first()).toBeVisible();

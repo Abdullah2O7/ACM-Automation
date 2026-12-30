@@ -1,3 +1,4 @@
 {
-  "ACM-03-20": "Not applicable (TC156, user decision 2026-12-06): this build has no 'cabinets:bypassacl' permission. GET /users/access-catalogue offers 35 permissions and not this one; a role template sent with it is saved without it."
+  "ACM-03-20": "Not applicable (TC156, user decision 2026-12-06): this build has no 'cabinets:bypassacl' permission. GET /users/access-catalogue offers 35 permissions and not this one; a role template sent with it is saved without it.",
+  "ACM-03-16": "Not applicable (the person's decision, 2026-12-28): access to a folder is given to users only - groups were removed on purpose (the field is now 'المستخدم')."
 }

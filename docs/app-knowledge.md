@@ -487,6 +487,9 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   'تعديل مهمة', never 'إسناد مهمة'; routing an incoming record (POST /registry/incoming/{id}/route, the copy is made) leaves no
   entry at all ('توجيه وارد' has none); stopping / activating a user is 'وقف / تفعيل نشاط مستخدم', never 'تعيين حالة
   المستخدم' or 'تفعيل مستخدم'; a sign-out is 'تسجيل الخروج', never 'إلغاء رمز جلسة الدخول'.
+- **Build of 2026-12-22:** 97 events. 'تفاصيل الحدث' says 'القسم' where it said 'الخدمة' ('نوع العنصر' stays), unlinking a user
+  is 'فك ارتباط مستخدم' (1099), and 5 wrong passwords within a minute make one entry with a count of 5. In 'إدارة المجلد', the
+  template list has a search box and its options also say the fields count; 'القوالب' has a name search and a date sort.
 - API of the actions (seen in the site's scripts, 2026-12-17): task comment POST /tasks/{id}/comments {body} ('تعليق على
   مهمة'; POST /tasks/{id}/comment is 'إضافة ملاحظة على مهمة'), DELETE /tasks/{id}/comments/{commentId}; POST /tasks/{id}/accept,
   /reject, /delegate, /complete, /reopen, /unassign, /seen; folder move PUT /cabinets/{id}/parent; DELETE
@@ -511,3 +514,56 @@ Key technical and domain knowledge about **ACM — نظام الأرشيف وا�
   case must not create incoming letters as a disposable test user: the 'توجيه وارد' and 'تعديل رقم القيد يدويا' steps of
   ACM-16 are not run (checked by hand). The outgoing registry flow (request, draft, 'قيد صادر') cleans up completely, and
   so do internal mail, replies, forwards and spam.
+
+- **An outgoing record without «النوع» opens only for a user with `users:manage` (checked 2026-12-23, bug 1113):** the form does not
+  require the type and `POST /correspondence` answers 200, but `GET /correspondence/{id}` (and `/archive`) answer 404 to its own
+  author unless they have `users:manage` (the admin does). Every other permission together, `users:view` included, does not help;
+  with a type it opens for everyone. After changing a test user's permissions, the old ones can still apply for a while on the
+  server: compare permissions with a new user for each set.
+
+- **Same cause when registering a request ('بانتظار التسجيل' > 'تسجيل الصادر', reproduced on screen 2026-12-27):** the number is given first
+  (POST /registry/requests/{id}/finalize 200), then POST /correspondence/{id}/archive answers 400 on the empty optional date: the
+  letter is registered with no folder, the red 'تعذّرت قراءة إحدى القيم المُرسلة...' shows with the green 'سُجل بالرقم', and
+  the audit log keeps no failure. With the date filled it is archived. Folders without a template are not offered there.
+- **Empty optional index fields, checked on every archiving screen (2026-12-27, templates 425 and 522):**
+  - Date: register incoming, register outgoing and requests keep the letter **registered but not archived** (400 on `dateValue:""`); direct
+    archiving refuses with 'تعذّرت قراءة إحدى القيم المُرسلة...'. The incoming / outgoing form shows **no error**, only the green message.
+    'أرشفة المحدد' and 'تعديل الفهرسة' leave the empty field out of the call and work.
+  - Whole number / decimal: the same four forms send **0**, and the document page shows 0 (direct archiving seen on its page).
+  - Text and list: accepted. In 'تعديل الفهرسة' an optional list has no empty choice, so its value cannot be cleared.
+  - 'الوارد' is sorted by 'تاريخ الأرشفة': a letter that was not archived is not at the top (it is first in 'الكل').
+
+- **Mail intake and the test inbox (2026-12-28):** the intake works (outside e-mails of 2026-12-27 from another Gmail sender were
+  fetched), but none of the e-mails sent by the test inbox since at least 2026-12-27 is fetched: they leave (Gmail "Sent"), no
+  bounce comes back, and the sync does not count them. Most likely (not seen) Gmail files them under Spam in the system mailbox:
+  the intake reads its inbox only. Until someone with that mailbox marks them "Not spam", ACM-08-01, 12, 33-37 and 39 fail.
+  **2026-12-29:** they arrive again, mostly within a minute (ACM-08-12, 33, 35, 36, 37 and 39 pass). Some with a PDF still do not
+  (ACM-08-01 and 34, three tries each; of five variants sent together two with the PDF were missing, the same PDF with another
+  subject arrived). The sync's 'messagesSeen' never counts the missing ones and it registers every message it sees, so they are
+  held back before ACM (Gmail spam most likely, not seen): not an ACM bug. The site's name is found only with the VPN connected.
+  The settings page has two receiving mailboxes; the button 'عناوين السبام' is now 'العناوين المحظورة'.
+  The intake log's 'ingestedAt' is UTC with no 'Z'; 'wasIngested' is false for a refused message and also once its document is purged.
+
+## Blocked cases and the screens of 2026-12-28
+- A Registry request has no recipient and no «اضافة جهة»: a new external entity is added on the register form («صادر», «بريد الكترونى»)
+  or in «الجهات», then picked in «إرسال بالبريد» (it also takes a typed e-mail address). ACM-11-04/05/06 work this way and pass.
+- GET /users answers 200 to «مشغل» (no users:view) but 403 to a role with only archive:view; the screen «المستخدمون» refuses both.
+  ACM-16-88 uses a role of its own.
+- «بحث متقدم»: «نص البحث» finds the subject, NOT index values; an index value is found by choosing «القالب» and filling its field.
+- «تعديل الفهرسة» on an archived document changes the index values only (PUT /archive/{id}/index-values); the subject cannot be edited.
+- The audit log screen has no «النتيجة» filter any more: المستخدم, الحدث, العنصر, من تاريخ, إلى تاريخ.
+- Audit retention (ACM-16-36/37/38): the oldest entry is of 2026-10-01, so nothing is due before 2026-12-31 (reads, 90 days) and
+  October 2028 (changes, 2 years).
+- Never run two Playwright processes at once with the admin: the second sign-in signs the first out. One process with 2 workers is fine.
+- Deleting a letter with an open task: «حذف» sends at once (no confirmation); the server refuses (400) and the screen shows, for a few
+  seconds only, «لا يمكن حذف المخاطبة لوجود مهمة مفتوحة عليها. أنهِ المهمة أو ارفضها أولًا.» Watch for passing messages from the click
+  on, before any other step (ACM-13-11 looked too late and seemed to be a bug).
+- Index field rules when archiving (seen on the screen 2026-12-28, ACM-08-41..44): «أرقام فقط» / «حروف فقط» / «أرقام وحروف» are only a
+  hint («المتوقع: أرقام»): any text is saved (إضافة ملف إلى الأرشيف, registering incoming, «تعديل الفهرسة»). Phone, e-mail, whole and
+  decimal numbers and «أقصى قيمة» refuse a wrong value; «أقصى طول» stops the typing. A wrong date in an OPTIONAL field shows «تاريخ غير
+  صالح...» but the document is saved and the date dropped; in a mandatory field the save is refused.
+- Screens of the build seen 2026-12-28 (the cases that stopped partway): the register has no «تصفية» (search and sorting only); «المهام» has no
+  «خارج المكتب» (nor the account menu); the folder access field is «المستخدم» (users only, no groups); an outgoing letter's «موجه إلى» does not offer
+  internal entities; an opened draft is its edit form at once (no «تعديل» button); «توجيه داخلي» of an unclassified mail: the button is disabled until
+  «إلى» is chosen, a missing «المجلد» gives a message on the click; a task's «التذكير» may not be before today nor after its end date, so no overdue task
+  can be made: ACM-13-05 reads the ones already there. ACM-08-13 compares the «غير مصنّف» count: run it apart from cases that make or purge such mails.
